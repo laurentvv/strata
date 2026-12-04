@@ -159,7 +159,7 @@ fn crash_message(log: Option<&Path>) -> String {
 }
 
 fn start_failure_message(error: &str, log: Option<&Path>) -> String {
-    let mut m = format!("{}\n\n{error}\n\n{}\n\n{}", tr("Strata could not open its window."), tr("This usually means the graphics driver does not provide OpenGL, as in a remote desktop session, some virtual machines or with a very old driver. Update the graphics driver, or start Strata on the computer's own screen."), tr("The command-line mode needs no window: strata --cli PATH"));
+    let mut m = format!("{}\n\n{error}\n\n{}\n\n{}", tr("Strata could not open its window."), tr("OpenGL, DirectX and CPU software rendering all failed to open a window on this session. Update the graphics driver, try running Strata locally on the machine's console, or use the command-line mode."), tr("The command-line mode needs no window: strata --cli PATH"));
     if let Some(p) = log {
         m.push_str(&format!("\n\n{} {}", tr("Details were saved in"), p.display()));
     }
@@ -258,7 +258,7 @@ mod tests {
     fn the_support_texts_are_translated() {
         for t in [
             "Strata could not open its window.",
-            "This usually means the graphics driver does not provide OpenGL, as in a remote desktop session, some virtual machines or with a very old driver. Update the graphics driver, or start Strata on the computer's own screen.",
+            "OpenGL, DirectX and CPU software rendering all failed to open a window on this session. Update the graphics driver, try running Strata locally on the machine's console, or use the command-line mode.",
             "The command-line mode needs no window: strata --cli PATH",
             "Details were saved in",
             "Strata stopped unexpectedly.",

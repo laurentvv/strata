@@ -120,7 +120,7 @@ static FR: &[(&str, &str)] = &[
     ("Strata stopped unexpectedly.", "Strata s'est arrêté de façon inattendue."),
     ("Details were saved in", "Les détails ont été enregistrés dans"),
     ("The command-line mode needs no window: strata --cli PATH", "Le mode ligne de commande n'a pas besoin de fenêtre : strata --cli CHEMIN"),
-    ("This usually means the graphics driver does not provide OpenGL, as in a remote desktop session, some virtual machines or with a very old driver. Update the graphics driver, or start Strata on the computer's own screen.", "Cela signifie en général que le pilote graphique ne fournit pas OpenGL, comme dans une session Bureau à distance, certaines machines virtuelles ou avec un très ancien pilote. Mettez à jour le pilote graphique, ou lancez Strata sur l'écran de l'ordinateur lui-même."),
+    ("OpenGL, DirectX and CPU software rendering all failed to open a window on this session. Update the graphics driver, try running Strata locally on the machine's console, or use the command-line mode.", "Les rendus OpenGL, DirectX et logiciel CPU ont tous échoué à ouvrir une fenêtre dans cette session. Mettez à jour le pilote graphique, essayez de lancer Strata directement sur la console de la machine ou utilisez le mode ligne de commande."),
     ("Strata could not open its window.", "Strata n'a pas pu ouvrir sa fenêtre."),
     ("Warn when not running as administrator", "Prévenir si Strata n'est pas lancé en administrateur"),
     ("You can turn this reminder back on in Options.", "Vous pouvez réactiver ce rappel dans les Options."),
