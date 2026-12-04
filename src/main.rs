@@ -47,8 +47,8 @@ const USAGE: &str = "Strata - disk space analyzer
 
 Usage: strata [PATH]                launch the GUI (PATH is scanned at startup)
        strata --renderer auto|opengl|directx|software [PATH]
-                                            how the window is drawn: auto tries OpenGL, then DirectX (which also works in virtual machines
-                                            without OpenGL); software forces the DirectX software adapter
+                                            how the window is drawn: auto tries OpenGL, then DirectX 12, then pure CPU software rendering
+                                            (works in RDP, Windows Server 2012, VMs, and without a GPU); software forces the CPU renderer
        strata --cli [PATH] [-d N] [--export FILE.csv|json|html] [--changes] [--cleanup] [--json] [--fail-over SIZE] [--fast]
                                             headless scan: print the tree, export it, show what changed since the last scan, list reclaimable folders;
                                             --json prints a machine-readable JSON report; --fail-over SIZE exits with code 3 when the scanned size exceeds SIZE;
@@ -58,7 +58,8 @@ Usage: strata [PATH]                launch the GUI (PATH is scanned at startup)
        strata --screenshot FILE.png [--view tree|treemap|chart|types|largest|oldest|duplicates|compare|cleanup|age|system] [--tab N] [--dialog options|about]
                       [--lang CODE] [PATH]  developer flag: scan PATH, render one frame, save a PNG, exit
        strata --simulate-start-failure      developer flag: show the message of a window that cannot be created
-       strata --simulate-no-opengl          developer flag: make the OpenGL set-up fail to test the DirectX fallback";
+       strata --simulate-no-opengl          developer flag: make the OpenGL set-up fail to test the DirectX fallback
+       strata --simulate-no-gpu             developer flag: make OpenGL and DirectX fail to test the CPU software fallback";
 
 fn main() {
     diag::install_panic_hook(diag::log_path());

@@ -41,8 +41,10 @@ live tree and a proportional map, find what can be cleaned, and keep a history t
   missing, and after a scan a banner counts the folders refused ("access denied"), lists them, and for a whole
   drive compares what the drive reports as used with what was found. One click restarts Strata as
   administrator (or always, in Options); the reminder can be turned off.
-- **Opens without OpenGL**: when a machine has no usable OpenGL (some virtual machines, remote sessions), the window
-  is drawn with DirectX 12 instead, on the CPU if there is no graphics card.
+- **Opens without OpenGL or a GPU**: when a machine has no usable OpenGL (some virtual machines, remote
+  sessions), Strata tries DirectX 12 and then falls back to a pure CPU software renderer (`softbuffer` over GDI),
+  so the window still opens on Windows Server 2012 / 2012 R2, over RDP, in VMs, and on machines with no GPU
+  driver at all.
 - **Command line** for scripts and scheduled tasks: `strata --cli PATH --export report.csv|json|html --changes --cleanup --json --fail-over SIZE`;
   HTML reports include a collapsible folder tree without scripts, `--json` emits a machine-readable report,
   `--fail-over SIZE` exits with code 3 when the scanned size exceeds `SIZE`, and `--fast` reads the NTFS Master File
@@ -61,7 +63,8 @@ live tree and a proportional map, find what can be cleaned, and keep a history t
 
 Strata is a single `strata.exe`: no installer, no runtime to install (the C runtime is linked in; only
 Windows system DLLs are needed). The window is drawn with OpenGL when the machine has it; otherwise
-(for example some virtual machines) with DirectX 12, on the CPU when there is no graphics card.
+it tries DirectX 12 and finally falls back to pure CPU software rendering (working over RDP, on
+Windows Server 2012, in VMs, and without a GPU).
 `strata.exe --renderer opengl|directx|software` forces one of them.
 
 Download the zip of a release, unpack it anywhere and run it. Settings and scan history live in
@@ -114,7 +117,8 @@ cargo test                               # unit tests and windowless UI tests
 
 Developer flags: `--screenshot FILE.png [--view tree|treemap|chart|types|largest|oldest|duplicates|compare|cleanup|age|system] [--tab N] [--dialog options|about] [--lang fr] PATH`
 renders one frame and exits (this is how the pictures above are made); `--screenshot-live` captures during the scan.
-`--simulate-no-opengl` makes the OpenGL set-up fail to test the DirectX fallback, and `--simulate-start-failure`
+`--simulate-no-opengl` makes the OpenGL set-up fail to test the DirectX fallback, `--simulate-no-gpu`
+makes both OpenGL and DirectX fail to test the CPU software fallback, and `--simulate-start-failure`
 shows the message of a window that cannot be created.
 
 ## Layout of the code
@@ -123,7 +127,7 @@ shows the message of a window that cannot be created.
 |---|---|
 | `src/scan/` | parallel walker (rayon), compact tree, live snapshots, NTFS MFT reader (opt-in) |
 | `src/analysis/` | file types, filters, duplicates, snapshots and history, clean-up insights |
-| `src/ui/` | egui app: ribbon, tree table, map, views, theme, painter glyphs; `launch.rs` picks OpenGL or DirectX |
+| `src/ui/` | egui app: ribbon, tree table, map, views, theme, painter glyphs; `launch.rs` picks OpenGL, DirectX or `software.rs` |
 | `src/ui/app/` | deletion, Recycle Bin, dialogs, ribbon and the windowless UI tests |
 | `src/spec.rs` | commands and the keyboard shortcut table |
 | `src/i18n*.rs` | English source strings, French table, audited by a test |
@@ -139,9 +143,11 @@ shows the message of a window that cannot be created.
   the normal scan on a real 252 GB volume (95,078 files): same sizes and folder count, every hard link listed
   under its own name, 3 more files (in `System Volume Information`, which the normal scan may not read), and 1.2 s
   instead of 79 s on a cold cache. Compare it on your own drives with `tools/validate_mft.ps1`.
-- The DirectX fallback was checked on a PC by forcing the software adapter (`--renderer software`) and by making
-  OpenGL fail on purpose (`--simulate-no-opengl`), and a build was run in a Hyper-V virtual machine, where it works.
-  It makes the program about 5 MB bigger, and the software adapter uses a little more memory and some CPU.
+- The DirectX and CPU software fallbacks were checked on a PC by forcing the software renderer (`--renderer software`),
+  making OpenGL fail (`--simulate-no-opengl`), and making both OpenGL and DirectX fail (`--simulate-no-gpu`), and
+  builds have run in a Hyper-V virtual machine. The DirectX fallback adds about 5 MB to the binary, while the pure
+  CPU software fallback uses GDI (`softbuffer`) and needs neither OpenGL 2.0+ nor DirectX 12 (supporting Windows
+  Server 2012 / 2012 R2, RDP sessions, and VMs without GPU drivers).
 - The executable is not code-signed yet, so Windows SmartScreen may warn the first time it is run.
 - Network shares and OneDrive "online-only" files are scanned like any other folder; they have not been tested
   specifically.

@@ -1,6 +1,6 @@
 [package]
 name = "strata"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Strata - a fast disk space analyzer with live treemap, scan history and clean-up tools"
 license = "MIT"
@@ -11,6 +11,10 @@ colored = "3.1"
 eframe = { version = "0.36.2", default-features = false, features = ["accesskit", "default_fonts", "glow", "wgpu_no_default_features", "wayland", "x11"] }
 # Software-capable fallback for machines without OpenGL (Hyper-V, remote sessions): DirectX 12 only (its WARP adapter runs on the CPU).
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
+egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "clipboard", "wayland", "x11"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+log = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["ico", "bmp", "png"] }
 crossbeam-channel = "0.5.17"
 egui_extras = "0.36.2"

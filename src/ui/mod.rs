@@ -4,6 +4,7 @@ mod app;
 mod assets;
 mod launch;
 mod paint;
+mod software;
 mod theme;
 mod treemap;
 mod views;

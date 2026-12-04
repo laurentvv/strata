@@ -12,6 +12,7 @@ use self::chrome::Cmd;
 use super::assets;
 use super::launch;
 use super::paint::{self, Icon};
+use super::software;
 use super::views::{self, ListEvent, MenuAct};
 use crate::analysis::duplicates::{self, DupGroup};
 use crate::analysis::filter::{self, Filter};
@@ -486,6 +487,8 @@ pub struct RunOptions {
     pub renderer: launch::RendererChoice,
     /// Make the OpenGL set-up fail on purpose, to test the DirectX fallback.
     pub simulate_no_opengl: bool,
+    /// Make both OpenGL and DirectX fail on purpose, to test the CPU software fallback.
+    pub simulate_no_gpu: bool,
 }
 
 pub fn parse_view(name: &str) -> Option<ViewKind> {
@@ -527,6 +530,7 @@ pub fn parse_args(args: &[String]) -> Result<RunOptions, String> {
                 o.renderer = launch::RendererChoice::parse(v).ok_or_else(|| format!("unknown renderer '{v}' (auto, opengl, directx or software)"))?;
             }
             "--simulate-no-opengl" => o.simulate_no_opengl = true,
+            "--simulate-no-gpu" => o.simulate_no_gpu = true,
             "--tab" => o.tab = Some(it.next().ok_or("--tab needs a number 0-4")?.parse().map_err(|_| "--tab needs a number 0-4")?),
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             s => o.start = Some(PathBuf::from(s)),
@@ -620,17 +624,41 @@ pub fn run(opts: RunOptions) -> eframe::Result<()> {
         vp = vp.with_icon(std::sync::Arc::new(icon));
     }
     let centered = geom.is_none();
-    let attempts = launch::attempts(opts.renderer, opts.simulate_no_opengl);
+    launch::install_error_capture();
+    let mut event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event()
+        .build()
+        .map_err(|e| eframe::Error::AppCreation(format!("failed to create event loop: {e}").into()))?;
+    use winit::platform::run_on_demand::EventLoopExtRunOnDemand as _;
+
+    let attempts = launch::attempts(opts.renderer, opts.simulate_no_opengl, opts.simulate_no_gpu);
     for (i, attempt) in attempts.iter().copied().enumerate() {
-        let options = launch::native_options(vp.clone(), centered, attempt);
-        let creator = app_creator(st.clone(), opts.clone());
-        // A panic while the graphics are set up counts as a failure of this attempt, like an error.
-        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native("strata", options, creator)));
-        let error = match started {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(e)) if launch::graphics_failure(&e) => e.to_string(),
-            Ok(Err(e)) => return Err(e),
-            Err(payload) => format!("panic while setting up the window: {}", crate::diag::payload_text(&*payload)),
+        let error = if let Some(options) = launch::native_options(vp.clone(), centered, attempt) {
+            launch::clear_captured_error();
+            let started = Arc::new(AtomicBool::new(false));
+            let creator = app_creator(st.clone(), opts.clone(), Arc::clone(&started));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut winit_app = eframe::create_native("strata", options, creator, &event_loop);
+                event_loop.run_app_on_demand(&mut winit_app)
+            }));
+            if started.load(Ordering::Relaxed) {
+                if let Ok(Ok(())) = res {
+                    return Ok(());
+                }
+            }
+            match res {
+                Ok(Ok(())) => launch::take_captured_error().unwrap_or_else(|| format!("{} failed to initialise", attempt.name())),
+                Ok(Err(e)) => launch::take_captured_error().unwrap_or_else(|| format!("event loop error: {e}")),
+                Err(payload) => format!("panic while setting up the window: {}", crate::diag::payload_text(&*payload)),
+            }
+        } else {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                software::run_on_event_loop(&mut event_loop, vp.clone(), centered, |ctx| build_app(ctx, st.clone(), &opts))
+            }));
+            match res {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(e)) => e,
+                Err(payload) => format!("panic while setting up the window: {}", crate::diag::payload_text(&*payload)),
+            }
         };
         crate::diag::log_note(&format!("{} could not be used: {error}", attempt.name()));
         if i + 1 == attempts.len() {
@@ -640,8 +668,20 @@ pub fn run(opts: RunOptions) -> eframe::Result<()> {
     Err(eframe::Error::AppCreation("no way of drawing the window".into()))
 }
 
+fn build_app(ctx: &egui::Context, st: Settings, opts: &RunOptions) -> App {
+    let mut app = App::new(ctx, st, opts);
+    if let Some(p) = &opts.start {
+        let cleaned = PathBuf::from(scan::model::clean_path_input(&p.to_string_lossy()));
+        let cleaned = scan::model::normalize_root(&cleaned);
+        let abs = std::path::absolute(&cleaned).unwrap_or(cleaned);
+        app.path_text = abs.to_string_lossy().into_owned();
+        app.start_scan();
+    }
+    app
+}
+
 /// Builds the app once the window and its renderer exist.
-fn app_creator(st: Settings, opts: RunOptions) -> eframe::AppCreator<'static> {
+fn app_creator(st: Settings, opts: RunOptions, started: Arc<AtomicBool>) -> eframe::AppCreator<'static> {
     Box::new(move |cc| {
         crate::diag::set_gui_running();
         if let Some(gl) = &cc.gl {
@@ -650,14 +690,8 @@ fn app_creator(st: Settings, opts: RunOptions) -> eframe::AppCreator<'static> {
         if let Some(rs) = &cc.wgpu_render_state {
             crate::diag::set_graphics(launch::adapter_text(&rs.adapter.get_info()));
         }
-        let mut app = App::new(&cc.egui_ctx, st, &opts);
-        if let Some(p) = &opts.start {
-            let cleaned = PathBuf::from(scan::model::clean_path_input(&p.to_string_lossy()));
-            let cleaned = scan::model::normalize_root(&cleaned);
-            let abs = std::path::absolute(&cleaned).unwrap_or(cleaned);
-            app.path_text = abs.to_string_lossy().into_owned();
-            app.start_scan();
-        }
+        let app = build_app(&cc.egui_ctx, st, &opts);
+        started.store(true, Ordering::Relaxed);
         Ok(Box::new(app))
     })
 }
@@ -3166,9 +3200,9 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// One frame of the whole window; separate from `eframe::App::ui` so tests can drive it
-    /// without an `eframe::Frame`.
-    fn draw(&mut self, ui: &mut egui::Ui) {
+    /// One frame of the whole window; separate from `eframe::App::ui` so tests and the CPU
+    /// software runner can drive it without an `eframe::Frame`.
+    pub(super) fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.take_screenshot_event(&ctx);
         self.apply_settings(&ctx);
@@ -3240,6 +3274,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulate_no_gpu_flag_is_parsed() {
+        let o = parse_args(&["--simulate-no-gpu".into()]).unwrap();
+        assert!(o.simulate_no_gpu);
+        assert!(!o.simulate_no_opengl);
+    }
 
     #[test]
     fn live_screenshot_flag_is_parsed() {

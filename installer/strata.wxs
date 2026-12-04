@@ -2,10 +2,10 @@
 <!--
   Per-user installer for Strata: no administrator rights, installs to %LOCALAPPDATA%\Programs\Strata, adds a
   Start menu shortcut and an uninstall entry. Build (from the repository root):
-    wix build installer/strata.wxs -arch x64 -d Version=0.1.0 -d StrataExe=target/release/strata.exe -o strata.msi
+    wix build installer/strata.wxs -arch x64 -d Version=0.1.1 -d StrataExe=target/release/strata.exe -o strata.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Strata" Manufacturer="Laurent Volff" Version="$(Version)"
+  <Package Name="Strata" Manufacturer="laurentvv" Version="$(Version)"
            UpgradeCode="B0255A40-63E9-4056-92CB-49F67482F55F" Scope="perUser" Compressed="yes"
            Language="1033" InstallerVersion="500">
     <SummaryInformation Description="Strata - a fast disk space analyzer" />
