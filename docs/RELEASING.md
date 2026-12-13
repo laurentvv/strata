@@ -31,7 +31,10 @@ wingetcreate new https://github.com/laurentvv/strata/releases/download/v0.1.0/st
 ```
 
 `wingetcreate` fills the manifest (the files in `installer/winget` show the expected shape, identifier
-`LaurentVolff.Strata`), validates it and opens the pull request from your GitHub account. Later versions:
+`LaurentVolff.Strata`), validates it and opens the pull request from your GitHub account. The default-locale
+manifest carries `PrivacyUrl`, which the repository's policy 1.5.1 asks for because Strata stores a scan history
+and settings: keep it on `https://github.com/laurentvv/strata/blob/main/PRIVACY.md`, and keep that page true to
+what the program stores. Later versions:
 `wingetcreate update LaurentVolff.Strata --version <new> --urls <new msi url> --submit`.
 The program is unsigned: SmartScreen shows "unknown publisher" until it is signed or has built up a reputation;
 the options for signing it are in [SIGNING.md](SIGNING.md).

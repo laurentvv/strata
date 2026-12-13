@@ -4,6 +4,7 @@ PackageVersion: <VERSION>
 PackageLocale: en-US
 Publisher: Laurent Volff
 PublisherUrl: https://github.com/laurentvv
+PrivacyUrl: https://github.com/laurentvv/strata/blob/main/PRIVACY.md
 PackageName: Strata
 PackageUrl: https://github.com/laurentvv/strata
 License: MIT
