@@ -7,7 +7,9 @@ privacy policy of the program. Last updated: 2026-12-13, for Strata 0.1.1.
 ## The short version
 
 - Strata has no account, no telemetry, no usage statistics and no advertising.
-- Everything it remembers stays in one folder on your own disk, in plain files that you can open and delete.
+- Everything it remembers about your scans and settings stays in one folder on your own disk, in plain
+  files that you can open and delete. Its one setting outside that folder, the Explorer menu entry, is
+  described below.
 - It makes one kind of network request, asking GitHub whether a newer release exists, and only when you
   ask for it: by turning the option on, or with `strata --check-update`. The option is off by default.
 
@@ -23,14 +25,17 @@ empty file named `strata.portable` next to `strata.exe`) it is `strata-data`, be
 | `snapshots\*__index.json` | The date and the three totals (size, size on disk, files) of every recorded scan of a folder | Drawing the chart without reading the snapshots |
 | `crash.log` | Written only when something fails: date and time, Strata version, Windows version and build, whether it ran as administrator and as a portable copy, how the window was being drawn (the graphics driver's own description, when known), the thread, the error message and the place in the source code | Understanding a bug from a report |
 
-A snapshot is recorded after every scan that runs to the end in the window, and on the command line with
-`--changes`. A scan that you stop is not recorded.
+A snapshot is recorded after each scan that runs to the end in the window (rescanning a single folder from
+the right-click menu does not record one), and on the command line with `--changes`. A scan that you stop
+is not recorded. While saving, Strata first writes a temporary file with the extension `.tmp` next to the
+file being saved and then renames it; if the program is stopped at that moment, the temporary file stays
+there, with the same content, and you can delete it.
 
 - **In memory only**: file names, sizes and dates, and the duplicate and age analyses are held while the
   window is open and gone when it closes.
-- **Only when you ask**: exports (`--export` on the command line) are written where you choose, and they
-  contain the paths, sizes and dates of your files and folders. A snapshot you save yourself holds folders
-  only, like the automatic ones.
+- **Only when you ask**: exports (the *Export* button of the ribbon, or `--export` on the command line) are
+  written where you choose, and they contain the paths, sizes and dates of your files and folders. A snapshot
+  you save yourself holds folders only, like the automatic ones.
 - **Explorer menu**: if you tick *Show in the Explorer context menu*, Strata writes the path of the program
   under `HKEY_CURRENT_USER\Software\Classes` so that Explorer can offer *Analyze with Strata*; unticking it
   removes the keys. Apart from that, the program reads one Windows value (light or dark theme) and writes
@@ -60,13 +65,14 @@ Updates): once at each start, and not again within 24 hours of the previous chec
 
 - **The request**: one HTTPS request to `https://api.github.com/repos/laurentvv/strata/releases/latest`, through
   the proxy settings of Windows when there are any. It carries the program name and version (`Strata/0.1.1`
-  as user agent) and nothing else: no path, no file name, no size, no scan result, no setting, no diagnostic.
-  Strata has no installation identifier, and sends no account, cookie or token.
-- **What GitHub receives**: your IP address, the time of the request, the program name and version. GitHub
+  as user agent) and no data about you: no path, no file name, no size, no scan result, no setting, no
+  diagnostic. Strata has no installation identifier, and sends no account, cookie or token.
+- **What GitHub receives**: your IP address, the time of the request, the program name and version, and the
+  standard headers of any web request. GitHub
   (Microsoft) processes that request under its own
   [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - **What happens next**: when a newer release exists, a banner says so. The release page opens in your browser
-  only if you click it. Strata downloads and installs nothing.
+  only if you click *Open the download page*. Strata downloads and installs nothing.
 - **What is remembered**: the time of the last check and the version you chose to skip, in `settings.json`.
 - `strata --check-update` makes one check whatever the setting, and stores nothing. A failed check (offline,
   rate limit) is silent and tried again at the next start.
@@ -80,10 +86,10 @@ place where the program talks to a network.
 ## Bug reports
 
 You choose what goes into a report, and issues on GitHub are public. *Copy diagnostics* (Help > About) holds
-only the version, the Windows build, whether Strata runs as administrator and as a portable copy, and the
-graphics driver. `crash.log` is written without your user name, and the source location it records loses its
-folder; but the error message is whatever the failing code produced, so read the file before attaching it.
-Snapshots and exports contain your folder names.
+only the version, the Windows build and processor architecture, whether Strata runs as administrator and as
+a portable copy, and the graphics driver. `crash.log` is written without your user name, and the source
+location it records loses its folder; but the error message is whatever the failing code produced, so read
+the file before attaching it. Snapshots and exports contain your folder names.
 
 ## Changes and questions
 
