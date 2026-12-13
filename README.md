@@ -61,17 +61,27 @@ live tree and a proportional map, find what can be cleaned, and keep a history t
 
 ## Install
 
+From the Windows Package Manager:
+
+```bash
+winget install --id LaurentVolff.Strata -e --source winget
+```
+
+This installs the per-user MSI of the latest release (no administrator rights, Start menu shortcut);
+`winget uninstall LaurentVolff.Strata` removes the program, its shortcut and its registry entries, and
+leaves your settings and scan history on disk.
+
 Strata is a single `strata.exe`: no installer, no runtime to install (the C runtime is linked in; only
 Windows system DLLs are needed). The window is drawn with OpenGL when the machine has it; otherwise
 it tries DirectX 12 and finally falls back to pure CPU software rendering (working over RDP, on
 Windows Server 2012, in VMs, and without a GPU).
 `strata.exe --renderer opengl|directx|software` forces one of them.
 
-Download the zip of a release, unpack it anywhere and run it. Settings and scan history live in
+Or download the zip of a release, unpack it anywhere and run it. Settings and scan history live in
 `%APPDATA%\strata`; for a **portable** copy (USB stick, shared folder), create an empty file named
 `strata.portable` next to `strata.exe` and they are kept in `strata-data` beside it instead. [PRIVACY.md](PRIVACY.md)
-says what Strata stores, for how long and how to delete it. Releases also carry a
-per-user MSI (no administrator rights, Start menu shortcut, clean uninstall); see `docs/RELEASING.md` for how
+says what Strata stores, for how long and how to delete it. Releases also carry the same per-user MSI
+(no administrator rights, Start menu shortcut, clean uninstall); see `docs/RELEASING.md` for how
 releases and the winget listing are made.
 
 If the window cannot be created, or Strata stops unexpectedly, it says so in a message box and writes `crash.log` in
