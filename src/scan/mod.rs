@@ -1,5 +1,6 @@
 //! Scan engine: parallel walker + arena tree model, run on a background thread.
 
+pub mod deleted;
 pub mod mft;
 pub mod model;
 pub mod walker;

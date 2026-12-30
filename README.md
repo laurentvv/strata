@@ -35,6 +35,12 @@ live tree and a proportional map, find what can be cleaned, and keep a history t
   the Recycle Bin, the component store `WinSxS`, update downloads, `Windows.old`...) with their size, what they are
   and how to reduce them, using Microsoft's own commands that you copy and run as administrator. Strata deletes
   nothing there. For a whole drive it also shows the gap between what the drive reports and what was found.
+- **Deleted files** (administrator, whole NTFS drive): what the file system still describes of the files deleted
+  for good, with their path, size and date, and whether their data is still there, partly reused by other files or
+  gone. Tick the ones to keep and copy them to a folder on **another** drive: Strata never writes to the drive it
+  reads, never restores a file in place and never overwrites an existing file; each copy is reported (copied, all
+  zeros, record reused in the meantime, failed). On a solid-state drive Windows has the deleted data erased within
+  seconds (TRIM): stop using the drive at once, and expect zeros.
 - **Explorer-like actions**: right-click menu on every row (open, terminal, rename, new folder,
   rescan one folder, copy path, properties), Ctrl/Shift multi-selection, keyboard navigation,
   drag a folder onto the window to scan it.
@@ -48,8 +54,9 @@ live tree and a proportional map, find what can be cleaned, and keep a history t
   driver at all.
 - **Command line** for scripts and scheduled tasks: `strata --cli PATH --export report.csv|json|html --changes --cleanup --json --fail-over SIZE`;
   HTML reports include a collapsible folder tree without scripts, `--json` emits a machine-readable report,
-  `--fail-over SIZE` exits with code 3 when the scanned size exceeds `SIZE`, and `--fast` reads the NTFS Master File
-  Table of a whole drive (administrator only, also reporting deduplicated disk usage across hard links).
+  `--fail-over SIZE` exits with code 3 when the scanned size exceeds `SIZE`, `--fast` reads the NTFS Master File
+  Table of a whole drive (administrator only, also reporting deduplicated disk usage across hard links), and
+  `--deleted` lists the deleted files of a whole drive, `--recover DIR` copying them to `DIR` on another drive.
 - **Optional update check**, off by default (Options > Updates, or `strata --check-update`): at most one request a
   day to GitHub's public API, which sees your IP address and nothing about your files. It only tells you that a
   newer release exists and opens its page; Strata never downloads or installs anything by itself.
@@ -59,6 +66,7 @@ live tree and a proportional map, find what can be cleaned, and keep a history t
 |---|---|
 | ![Treemap](docs/screenshots/treemap.png) | ![Clean-up](docs/screenshots/cleanup.png) |
 | ![Live scan](docs/screenshots/live_scan.png) | ![System space](docs/screenshots/system_space.png) |
+| ![Deleted files](docs/screenshots/deleted_files.png) | |
 
 ## Install
 
@@ -128,7 +136,7 @@ cargo test                               # unit tests and windowless UI tests
 pwsh tools/check.ps1                     # clippy with warnings as errors, then the tests (there is no CI on GitHub)
 ```
 
-Developer flags: `--screenshot FILE.png [--view tree|treemap|chart|types|largest|oldest|duplicates|compare|cleanup|age|system] [--tab N] [--dialog options|about] [--lang fr] PATH`
+Developer flags: `--screenshot FILE.png [--view tree|treemap|chart|types|largest|oldest|duplicates|compare|cleanup|age|system|deleted] [--tab N] [--dialog options|about] [--lang fr] PATH`
 renders one frame and exits (this is how the pictures above are made); `--screenshot-live` captures during the scan.
 `--simulate-no-opengl` makes the OpenGL set-up fail to test the DirectX fallback, `--simulate-no-gpu`
 makes both OpenGL and DirectX fail to test the CPU software fallback, and `--simulate-start-failure`
@@ -161,6 +169,19 @@ shows the message of a window that cannot be created.
   instead of 21 s; the system drive (999 GB, 6,151,492 files, 2.2 million hard links) shows 17 GB more in the
   folders the normal scan may not read and 0.04 % fewer files, in 10 s instead of 211 s on a cold cache (no faster
   once the cache is warm). A 4K-native volume (4096-byte sectors, 1 KB records) is read like the others.
+- The "Deleted files" view and `--cli ... --deleted` need administrator rights and a whole NTFS drive; otherwise the
+  view says why and offers to restart as administrator, and the command line exits with code 4. Checked in Windows
+  Sandbox with the release build on two volumes made for it (512-byte sectors with 4 KB clusters, 4K-native sectors):
+  twelve files written through the cache (a resident one, sizes from 300 bytes to 3 MB, files inside deleted folders,
+  a name with an accent, an empty one) were deleted for good, and the eleven that hold data were listed with their
+  full path and copied to another drive with the same SHA-256 as their originals; a destination on the drive being
+  read was refused, and nothing was written to the volumes. Windows gives the records of deleted files to the next
+  files created: on a volume where 24 new files were written afterwards, the deleted ones had left the list. The path
+  of a file is rebuilt from the records of its folders; when one of them has been reused or cleared since, the path
+  starts with an ellipsis. A volume
+  with 512-byte clusters could not be made in the Sandbox (its virtual disks report 1000-byte physical sectors) and is
+  covered by the unit tests only. A file deleted right after it was written may never have reached the disk: its
+  clusters then hold older data, and Strata has no way to tell.
 - The DirectX and CPU software fallbacks were checked on a PC by forcing the software renderer (`--renderer software`),
   making OpenGL fail (`--simulate-no-opengl`), and making both OpenGL and DirectX fail (`--simulate-no-gpu`), and
   builds have run in a Hyper-V virtual machine. The DirectX fallback adds about 5 MB to the binary, while the pure

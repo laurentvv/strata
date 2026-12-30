@@ -350,6 +350,135 @@ fn all_system_items() -> Vec<crate::analysis::system_space::Found> {
     Item::ALL.iter().map(|&item| Found { item, size: 12 << 30, presence: if item == Item::RestorePoints { Presence::Unreadable } else { Presence::Found } }).collect()
 }
 
+/// A result of the "Deleted files" view, as a drive with three deleted files gives it.
+fn deleted_result() -> Box<crate::scan::deleted::DeletedScan> {
+    use crate::scan::deleted::{DataState, DeletedData, DeletedFile, DeletedScan};
+    let file = |record: u64, folder: &str, name: &str, size: u64, state| DeletedFile {
+        record,
+        sequence: 2,
+        parent: 5,
+        parent_sequence: 5,
+        name: name.to_string(),
+        folder: folder.to_string(),
+        size,
+        modified: 1_700_000_000,
+        data: DeletedData::Resident(Vec::new()),
+        state,
+    };
+    Box::new(DeletedScan {
+        files: vec![file(1, "lost\\docs", "notes.txt", 300, DataState::Free), file(2, "", "big.bin", 5_000_000, DataState::PartlyReused), file(3, "…", "photo.jpg", 40_000, DataState::Reused)],
+        bitmap: true,
+        records: 256,
+        ..Default::default()
+    })
+}
+
+/// The end of a recovery: two files copied (one as zeros), one that could not be written.
+fn recover_outcome() -> deleted::RecoverOutcome {
+    use crate::scan::deleted::{RecoverError, RecoverSummary};
+    deleted::RecoverOutcome {
+        dest: PathBuf::from("E:\\rec"),
+        summary: Some(RecoverSummary { recovered: 2, zero_filled: 1, reused: 0, failed: 1, bytes: 1_234_567, cancelled: false }),
+        refused: None,
+        report: vec![
+            (PathBuf::from("lost/a.bin"), Ok(crate::scan::deleted::Recovered { record: 1, size: 1, zero_filled: true })),
+            (PathBuf::from("lost/b.bin"), Err(RecoverError::Write("the destination is full".into()))),
+        ],
+    }
+}
+
+#[test]
+fn the_deleted_files_view_ticks_rows_and_never_writes_on_the_drive_being_read() {
+    let _g = lock();
+    let fx = fixture();
+    let mut h = harness(&fx.root);
+    {
+        let a = h.state_mut();
+        a.deleted.show(deleted_result());
+        a.deleted.drive = Some("C:\\".into());
+        a.view = ViewKind::Deleted;
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("Listing deleted files needs administrator rights.").is_none(), "a result replaced the refusals");
+    let rows: Vec<f32> = ["big.bin", "…\\photo.jpg", "lost\\docs\\notes.txt"].iter().map(|n| center_of(&h, n).y).collect();
+    assert!(rows[0] < rows[1] && rows[1] < rows[2], "biggest first, with the path of each file: {rows:?}");
+    // (the state of the data is checked below, label by label)
+
+    let notes = center_of(&h, "lost\\docs\\notes.txt");
+    click_at(&mut h, notes, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("1 file ticked").is_some(), "a click on a row ticks it");
+    let big = center_of(&h, "big.bin");
+    click_at(&mut h, big, PointerButton::Primary);
+    h.run_steps(8);
+    assert!(h.query_by_label_contains("2 files ticked").is_some());
+    click_at(&mut h, notes, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("1 file ticked").is_some(), "a second click on a row unticks it");
+
+    let tick_all = center_of(&h, "Tick all");
+    click_at(&mut h, tick_all, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("2 files ticked").is_some(), "a file whose data is gone is not ticked with the others");
+    assert_eq!(h.state().deleted.ticked.len(), 2);
+
+    // The folder chosen lies on the drive being read (Windows volumes): nothing is started, and the
+    // view says why.
+    if cfg!(windows) {
+        let temp = std::env::temp_dir();
+        h.state_mut().deleted.drive = Some(format!("{}:\\", temp.to_string_lossy().chars().next().unwrap()));
+        h.state_mut().recover_ticked_to(temp.clone());
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Choose a folder on another drive").is_some());
+        assert!(h.state().deleted.recover.is_none() && !temp.join("lost").exists(), "nothing was written");
+    }
+
+    let untick_all = center_of(&h, "Untick all");
+    click_at(&mut h, untick_all, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("file ticked").is_none() && h.query_by_label_contains("files ticked").is_none(), "no file is ticked any more");
+    assert!(h.state().deleted.ticked.is_empty());
+    for state in ["still there", "partly reused", "reused"] {
+        h.get_by_label(state);
+    }
+}
+
+#[test]
+fn the_deleted_files_view_offers_the_drives_and_searches_the_one_chosen() {
+    let _g = lock();
+    let fx = fixture();
+    let mut h = harness(&fx.root);
+    {
+        let a = h.state_mut();
+        a.deleted.show(deleted_result());
+        a.deleted.drive = Some("C:\\".into());
+        a.view = ViewKind::Deleted;
+    }
+    h.run_steps(3);
+    // The view may be the first one shown: it asks for the drives itself.
+    assert!(h.state().drive_rx.is_some() || !h.state().drives.is_empty(), "the drives are queried while the view is shown");
+    for _ in 0..40 {
+        if h.state().drive_rx.is_none() {
+            break;
+        }
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!h.state().drives.is_empty(), "the answer of the query fills the list");
+
+    h.state_mut().drives = vec!["C:\\".to_string(), "Z:\\".to_string()];
+    // The combo shows its selected text as its value, not as a label; the list items are labels.
+    let combo = h.get_by_value("C:\\");
+    let combo_at = combo.rect().center();
+    click_at(&mut h, combo_at, PointerButton::Primary);
+    h.run_steps(2);
+    let other = center_of(&h, "Z:\\");
+    click_at(&mut h, other, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(h.state().deleted.drive.as_deref(), Some("Z:\\"), "choosing a drive searches it");
+    assert!(h.state().deleted.result.is_none() && h.state().deleted.ticked.is_empty(), "the files of the other drive are not shown any more");
+}
+
 #[test]
 fn no_ribbon_or_dialog_text_is_cut_off_in_english_or_french() {
     let _g = lock();
@@ -378,6 +507,23 @@ fn no_ribbon_or_dialog_text_is_cut_off_in_english_or_french() {
             a.bin.queried = true;
         });
         problems.extend(clipped_texts(&out).into_iter().map(|t| format!("[{lang}] System space view: {t}")));
+        let out = frames_after_scan(&fx.root, lang, egui::vec2(1200.0, 900.0), |a| {
+            a.deleted.show(deleted_result());
+            a.view = ViewKind::Deleted;
+        });
+        problems.extend(clipped_texts(&out).into_iter().map(|t| format!("[{lang}] Deleted files view: {t}")));
+        let out = frames(lang, egui::vec2(1200.0, 900.0), |a| {
+            a.view = ViewKind::Deleted;
+            a.deleted.refusal = Some(FastScanError::NeedsAdmin);
+            a.not_admin = true;
+        });
+        problems.extend(clipped_texts(&out).into_iter().map(|t| format!("[{lang}] Deleted files view, not administrator: {t}")));
+        let out = frames_after_scan(&fx.root, lang, egui::vec2(1200.0, 900.0), |a| {
+            a.deleted.show(deleted_result());
+            a.deleted.outcome = Some(recover_outcome());
+            a.view = ViewKind::Deleted;
+        });
+        problems.extend(clipped_texts(&out).into_iter().map(|t| format!("[{lang}] Deleted files view, after a recovery: {t}")));
         let out = frames(lang, egui::vec2(1200.0, 900.0), |a| a.updates.offer = Some(crate::update::Release { version: "12.34.56".into(), url: "https://github.com/laurentvv/strata/releases/tag/v12.34.56".into() }));
         problems.extend(clipped_texts(&out).into_iter().map(|t| format!("[{lang}] update banner: {t}")));
         let out = frames(lang, egui::vec2(1200.0, 900.0), |a| a.show_options = true);
