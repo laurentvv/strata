@@ -43,9 +43,11 @@ From [signpath.org/terms](https://signpath.org/terms) (read 2026-10-15):
 1. Publish v0.1.0 unsigned (the release notes already warn about SmartScreen).
 2. Apply to SignPath Foundation with the published release; add the "Code signing policy" section to the README and
    to the release text.
-3. Once approved, add the signing step to `.github/workflows/release.yml` (their GitHub Actions integration; the
-   workflow already builds on a GitHub runner from the tagged source), sign `strata.exe` before the MSI is built, then
-   the MSI.
+3. Once approved, ask SignPath what they accept for a locally built binary: Strata has no GitHub Actions
+   build any more (the workflows were removed, `tools/release.ps1` builds the release files on the
+   maintainer's machine), and their integration signs what a CI run produced. If they need one, the
+   signing step can only live in a workflow brought back for releases. Sign `strata.exe` before the MSI
+   is built, then the MSI.
 4. Keep the SHA-256 files: they are computed after signing.
 
 Nothing in the repository depends on signing yet.

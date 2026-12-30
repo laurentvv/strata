@@ -14,12 +14,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub enum ScanMsg {
-    /// Informational message for the status bar (for example the fast-scan fallback reason).
-    Notice(String),
+    /// Something to say in the status bar.
+    Notice(Notice),
     /// Live snapshot of the tree built so far (directories only, aggregated totals, unfinished
     /// directories flagged `scanning`). Dropped when the UI is busy, so it never slows the scan.
     Partial(Tree),
     Done(Box<ScanResult>),
+}
+
+/// A message of a scan. Whoever shows it words it: the command line in English, the interface in the
+/// language of the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// The fast scan could not be used; the regular scan follows.
+    FastScan(mft::FastScanError),
+    /// The scan stopped on an internal error, already written to the crash log. No result follows:
+    /// what was found until then is all there is.
+    WorkerFailed(String),
 }
 
 /// Handle to a running background scan.
@@ -40,9 +51,9 @@ pub fn access_denied_count(errors: &[ScanError]) -> usize {
     errors.iter().filter(|e| e.message.contains("(os error 5)")).count()
 }
 
-/// Used bytes of the volume holding `root`, only when `root` is a drive root (for a progress estimate).
+/// Total and free bytes of the volume holding `root`, only when `root` is a drive root.
 #[cfg(windows)]
-pub fn drive_used_bytes(root: &std::path::Path) -> Option<u64> {
+fn volume_size(root: &std::path::Path) -> Option<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     let s = root.to_string_lossy();
     let t = s.trim_end_matches(['\\', '/']);
@@ -53,7 +64,39 @@ pub fn drive_used_bytes(root: &std::path::Path) -> Option<u64> {
     let (mut _free, mut total, mut total_free) = (0u64, 0u64, 0u64);
     // SAFETY: `wide` is NUL-terminated; the three out pointers are valid for the call.
     let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut _free, &mut total, &mut total_free) };
-    (ok != 0 && total >= total_free).then_some(total - total_free)
+    (ok != 0).then_some((total, total_free))
+}
+
+/// Used bytes of the volume holding `root`, only when `root` is a drive root (for a progress estimate).
+#[cfg(windows)]
+pub fn drive_used_bytes(root: &std::path::Path) -> Option<u64> {
+    volume_size(root).and_then(|(total, free)| total.checked_sub(free))
+}
+
+/// Total size in bytes of the volume holding `root`, only when `root` is a drive root.
+#[cfg(windows)]
+pub fn volume_total_bytes(root: &std::path::Path) -> Option<u64> {
+    volume_size(root).map(|(total, _)| total)
+}
+
+#[cfg(not(windows))]
+pub fn volume_total_bytes(_root: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// The drive letters that exist right now (`C:\`, `D:\`...), in order. A cheap call that touches no
+/// drive: safe on the interface thread, and repeatable to notice a plugged or unplugged drive.
+#[cfg(windows)]
+pub fn drive_letters() -> Vec<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+    // SAFETY: no arguments and no out pointers.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26).filter(|i| (mask >> i) & 1 == 1).map(|i| format!("{}:\\", (b'A' + i as u8) as char)).collect()
+}
+
+#[cfg(not(windows))]
+pub fn drive_letters() -> Vec<String> {
+    vec!["/".to_string()]
 }
 
 /// Free / total space, cluster size and file system of the volume holding a scanned path.
@@ -121,6 +164,7 @@ pub fn spawn_scan(root: PathBuf, excludes: Vec<PathBuf>) -> ScanHandle {
 }
 
 /// Like `spawn_scan`; with `fast` the NTFS MFT reader is tried first and the walker is the fallback.
+/// The interface waits for `Done`: a worker that panics must still say so, or the wait never ends.
 pub fn spawn_scan_opts(root: PathBuf, excludes: Vec<PathBuf>, fast: bool) -> ScanHandle {
     let progress = Arc::new(Progress::default());
     let cancel = Arc::new(AtomicBool::new(false));
@@ -129,17 +173,32 @@ pub fn spawn_scan_opts(root: PathBuf, excludes: Vec<PathBuf>, fast: bool) -> Sca
     std::thread::spawn(move || {
         let mut fast_res = None;
         if fast {
-            match mft::try_fast_scan(&root, &p, &c, &excludes) {
-                Ok(r) => fast_res = Some(r),
-                Err(msg) => {
-                    let _ = tx.send(ScanMsg::Notice(msg));
+            // A panic of the fast scan is one more way for it to fail: the walker takes over.
+            match crate::diag::guarded(|| mft::try_fast_scan(&root, &p, &c, &excludes)) {
+                Ok(Ok(r)) => fast_res = Some(r),
+                Ok(Err(e)) => {
+                    let _ = tx.send(ScanMsg::Notice(Notice::FastScan(e)));
+                }
+                Err(detail) => {
+                    let _ = tx.send(ScanMsg::Notice(Notice::FastScan(mft::FastScanError::Volume(format!("internal error: {detail}")))));
                 }
             }
         }
-        let sink = |t: Tree| {
-            let _ = tx.try_send(ScanMsg::Partial(t));
+        let res = match fast_res {
+            Some(r) => r,
+            None => {
+                let sink = |t: Tree| {
+                    let _ = tx.try_send(ScanMsg::Partial(t));
+                };
+                match crate::diag::guarded(|| scan_live(&root, &p, &c, &excludes, Some(&sink))) {
+                    Ok(r) => r,
+                    Err(detail) => {
+                        let _ = tx.send(ScanMsg::Notice(Notice::WorkerFailed(detail)));
+                        return;
+                    }
+                }
+            }
         };
-        let res = fast_res.unwrap_or_else(|| scan_live(&root, &p, &c, &excludes, Some(&sink)));
         let _ = tx.send(ScanMsg::Done(Box::new(res)));
     });
     ScanHandle { progress, cancel, rx }
@@ -153,6 +212,60 @@ mod tests {
     fn write(p: &std::path::Path, n: usize) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, vec![b'x'; n]).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn volume_sizes_are_only_for_drive_roots() {
+        let (total, free) = volume_size(std::path::Path::new("C:")).expect("C: size");
+        assert!(total > 0);
+        assert_eq!(volume_total_bytes(std::path::Path::new("C:\\")), Some(total));
+        // The free space of the system drive moves while the test runs (other programs write to it):
+        // the space in use is the total minus the free space, within what can change in that time.
+        let used = drive_used_bytes(std::path::Path::new("C:\\")).expect("a drive root has a space in use");
+        let expected = total - free;
+        assert!(used.abs_diff(expected) <= 64 << 20, "space in use {used}, total minus free {expected}");
+        assert_eq!(volume_total_bytes(std::path::Path::new(r"C:\Windows")), None, "a folder is not a volume");
+        assert_eq!(drive_used_bytes(std::path::Path::new(r"C:\Windows")), None, "a folder has no space in use");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn volume_sizes_are_only_for_drive_roots() {
+        assert_eq!(volume_total_bytes(std::path::Path::new("/")), None);
+        assert_eq!(drive_used_bytes(std::path::Path::new("/")), None);
+    }
+
+    #[test]
+    fn a_refused_fast_scan_is_announced_and_the_walker_takes_over() {
+        let d = tempfile::tempdir().unwrap();
+        write(&d.path().join("x"), 7);
+        let h = spawn_scan_opts(d.path().to_path_buf(), vec![], true);
+        let mut notice = None;
+        let done = loop {
+            match h.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+                ScanMsg::Notice(n) => notice = Some(n),
+                ScanMsg::Partial(_) => {}
+                ScanMsg::Done(r) => break *r,
+            }
+        };
+        let expected = if cfg!(windows) { mft::FastScanError::NeedsDrive } else { mft::FastScanError::OnlyWindows };
+        assert_eq!(notice, Some(Notice::FastScan(expected)), "the refusal comes before the result");
+        assert_eq!(done.tree.root().unwrap().size, 7, "the regular scan scanned the folder");
+    }
+
+    /// Every drive with a readable root has its card, and nothing else: a letter without media (an
+    /// empty card reader) gives no information and is left out.
+    #[test]
+    fn drive_letters_and_their_information() {
+        let letters = drive_letters();
+        assert!(letters.contains(&"C:\\".to_string()) || !cfg!(windows), "{letters:?}");
+        let mut sorted = letters.clone();
+        sorted.sort();
+        assert_eq!(letters, sorted, "in alphabetical order");
+        assert!(letters.iter().all(|l| l.len() == 3 && l.ends_with(":\\")));
+        let listed: Vec<&String> = letters.iter().filter(|d| disk_info(std::path::Path::new(d)).is_some()).collect();
+        assert!(listed.contains(&&"C:\\".to_string()) || !cfg!(windows), "{listed:?}");
     }
 
     #[test]
@@ -292,7 +405,7 @@ mod tests {
         let h = spawn_scan(d.path().to_path_buf(), vec![]);
         match h.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
             ScanMsg::Done(r) => assert_eq!(r.tree.root().unwrap().size, 7),
-            ScanMsg::Notice(m) => panic!("unexpected notice: {m}"),
+            ScanMsg::Notice(m) => panic!("unexpected notice: {m:?}"),
             ScanMsg::Partial(_) => {
                 // Snapshots may precede the result; the result must still arrive.
                 loop {
@@ -302,7 +415,7 @@ mod tests {
                             break;
                         }
                         ScanMsg::Partial(_) => {}
-                        ScanMsg::Notice(m) => panic!("unexpected notice: {m}"),
+                        ScanMsg::Notice(m) => panic!("unexpected notice: {m:?}"),
                     }
                 }
             }

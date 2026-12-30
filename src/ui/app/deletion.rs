@@ -18,7 +18,7 @@ pub(super) struct DeleteRequest {
 }
 
 enum Msg {
-    Done { index: usize, result: Result<(), String> },
+    Done { index: usize, result: Result<(), crate::trash::TrashError> },
     Finished,
 }
 
@@ -95,7 +95,7 @@ impl App {
         let title = tr(if permanently { "Delete permanently" } else { "Delete (Recycle Bin)" });
         let (mut yes, mut no) = (false, false);
         egui::Window::new(title).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label(RichText::new(format!("{} {} - {}", count, tr("items selected"), format_bytes(total))).strong());
+            ui.label(RichText::new(format!("{} {} - {}", count, items_selected(count), format_bytes(total))).strong());
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                 for item in req.items.iter().take(200) {
                     ui.add(egui::Label::new(item.path.display().to_string()).truncate());
@@ -136,7 +136,10 @@ impl App {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let result = if permanently { crate::trash::delete_permanently(&item.path) } else { crate::trash::recycle(&item.path) };
+                // One item that panics is reported like one that fails: the others are still deleted and
+                // the job still ends.
+                let work = || if permanently { crate::trash::delete_permanently(&item.path) } else { crate::trash::recycle(&item.path) };
+                let result = crate::diag::guarded(work).unwrap_or_else(|detail| Err(crate::trash::TrashError::Detail(format!("internal error: {detail}"))));
                 let _ = tx.send(Msg::Done { index, result });
             }
             let _ = tx.send(Msg::Finished);
@@ -161,6 +164,9 @@ impl App {
                                 l.tree.remove_subtree(id);
                             }
                         }
+                        // A protected folder is a decision of Strata, said in the user's language; the rest
+                        // is a technical detail.
+                        Err(crate::trash::TrashError::Protected) => job.failed.push(format!("{}: {}", item.path.display(), tr("protected folder"))),
                         Err(e) => job.failed.push(format!("{}: {e}", item.path.display())),
                     }
                 }

@@ -18,10 +18,8 @@ static FR: &[(&str, &str)] = &[
     ("Can be reclaimed", "Récupérable"),
     ("Category", "Catégorie"),
     ("Trend", "Évolution"),
-    ("Changes since last scan", "Changements depuis la dernière analyse"),
     ("Clean-up", "Nettoyage"),
     ("Collapse this branch", "Réduire cette branche"),
-    ("Compare with snapshot...", "Comparer avec un instantané..."),
     ("Compared with", "Comparé à"),
     ("Copy as path", "Copier en tant que chemin"),
     ("Count of sub-folders", "Nombre de sous-dossiers"),
@@ -273,7 +271,6 @@ static FR: &[(&str, &str)] = &[
     ("Rescan Folder", "Réanalyser le dossier"),
     ("Restart as Administrator", "Redémarrer en administrateur"),
     ("Rust build output", "Sortie de compilation Rust"),
-    ("Save snapshot...", "Enregistrer un instantané..."),
     ("Select a folder, then delete it. Nothing is removed without confirmation.", "Sélectionnez un dossier puis supprimez-le. Rien n'est supprimé sans confirmation."),
     ("Size by last modification", "Taille selon la dernière modification"),
     ("Snapshot saved", "Instantané enregistré"),
@@ -284,19 +281,22 @@ static FR: &[(&str, &str)] = &[
     ("Groups files by size, then by a partial hash, then by a full BLAKE3 hash.", "Regroupe les fichiers par taille, puis par empreinte partielle, puis par empreinte BLAKE3 complète."),
     ("Keep one copy of each, delete the rest", "Garder une copie de chaque, supprimer le reste"),
     ("Minimum size", "Taille minimale"),
-    ("Rescan to refresh the tree.", "Réanalysez pour actualiser l'arborescence."),
-    ("could not be deleted", "n'ont pas pu être supprimés"),
     ("copies", "copies"),
     ("duplicate groups", "groupes de doublons"),
     ("files hashed", "fichiers traités"),
     ("wasted", "gaspillés"),
-    ("Applied at the next scan.", "Appliqué à la prochaine analyse."),
-    ("Based on the layout of", "Inspiré de la présentation de"),
     ("Excluded folders", "Dossiers exclus"),
     ("Expand all", "Tout développer"),
     ("Export failed", "Échec de l'exportation"),
     ("Exported", "Exporté"),
     ("Fast NTFS scan (admin)", "Analyse NTFS rapide (admin)"),
+    ("Fast NTFS scan failed", "Échec de l'analyse NTFS rapide"),
+    ("Fast NTFS scan is only available on Windows; using the regular scan", "L'analyse NTFS rapide n'est disponible que sous Windows ; l'analyse normale est utilisée"),
+    ("Fast NTFS scan needs a whole drive (C:, D:...); using the regular scan", "L'analyse NTFS rapide demande un lecteur entier (C:, D:...) ; l'analyse normale est utilisée"),
+    ("Fast NTFS scan needs administrator rights; using the regular scan", "L'analyse NTFS rapide demande les droits administrateur ; l'analyse normale est utilisée"),
+    ("Using the regular scan.", "L'analyse normale est utilisée."),
+    ("The scan stopped on an internal error; scan again with F5", "L'analyse s'est arrêtée sur une erreur interne ; relancez-la avec F5"),
+    ("The duplicate search stopped on an internal error; start it again", "La recherche de doublons s'est arrêtée sur une erreur interne ; relancez-la"),
     ("Light", "Clair"),
     ("Max", "Max"),
     ("Min", "Min"),
@@ -304,11 +304,11 @@ static FR: &[(&str, &str)] = &[
     ("Path to scan", "Chemin à analyser"),
     ("Pick a drive or type a path, then press Scan.", "Choisissez un lecteur ou saisissez un chemin, puis lancez l'analyse."),
     ("Ready", "Prêt"),
-    ("Remove", "Retirer"),
     ("Scan a folder first.", "Analysez d'abord un dossier."),
     ("Scan cancelled", "Analyse annulée"),
     ("Scan complete", "Analyse terminée"),
     ("Scan errors", "Erreurs d'analyse"),
+    ("Scan stopped", "Analyse arrêtée"),
     ("Scanning", "Analyse en cours"),
     ("Types", "Types"),
     ("Views", "Affichages"),
@@ -325,6 +325,12 @@ static FR: &[(&str, &str)] = &[
     ("earlier scan", "analyse précédente"),
     ("Compare with", "Comparer avec"),
     ("Folder not found", "Dossier introuvable"),
+    ("protected folder", "dossier protégé"),
+    ("Folder", "Dossier"),
+    ("Link / junction", "Lien / point de jonction"),
+    ("CSV...", "CSV..."),
+    ("HTML report...", "Rapport HTML..."),
+    ("JSON...", "JSON..."),
     ("Close", "Fermer"),
     ("Proportional map", "Carte proportionnelle"),
     ("Free space", "Espace libre"),
@@ -348,6 +354,7 @@ static FR: &[(&str, &str)] = &[
     ("Compare...", "Comparer..."),
     ("Snapshot...", "Instantané..."),
     ("Copy paths", "Copier les chemins"),
+    ("item selected", "élément sélectionné"),
     ("items selected", "éléments sélectionnés"),
     ("Open in Explorer", "Ouvrir dans l'Explorateur"),
     ("Copy path", "Copier le chemin"),
@@ -356,7 +363,6 @@ static FR: &[(&str, &str)] = &[
     (" Bytes per Cluster", " octets par cluster"),
     ("% of Parent", "% du parent"),
     ("% of Parent (Allocated)", "% du parent (alloué)"),
-    ("&Refresh", "Actualiser"),
     ("(none)", "(aucun)"),
     ("About", "À propos"),
     ("About Strata", "À propos de Strata"),
@@ -416,36 +422,13 @@ static FR: &[(&str, &str)] = &[
     ("Tools", "Outils"),
     ("Folder Operations", "Opérations sur les dossiers"),
     ("Select Directory", "Choisir un dossier"),
-    ("Allocated space", "Espace alloué"),
-    ("Automatic units", "Unités automatiques"),
-    ("File count", "Nombre de fichiers"),
     ("New window", "Nouvelle fenêtre"),
-    ("Choose folder to scan", "Choisir le dossier à analyser"),
-    ("Close Strata", "Fermer Strata"),
-    ("Open another Strata window", "Ouvrir une autre fenêtre Strata"),
-    ("Pick the unit that fits each size", "Choisit l'unité adaptée à chaque taille"),
-    ("Stop scan", "Arrêter l'analyse"),
-    ("Scan the current folder again", "Analyser à nouveau le dossier courant"),
-    ("Show and sort by the number of files", "Afficher et trier par nombre de fichiers"),
-    ("Show and sort by the size of files and folders", "Afficher et trier par taille des fichiers et dossiers"),
-    ("Show and sort by the space used on disk", "Afficher et trier par espace utilisé sur disque"),
-    ("Show details", "Afficher les détails"),
-    ("Show every folder of the tree", "Afficher tous les dossiers de l'arborescence"),
-    ("Show how much of its parent each item takes", "Afficher la part de son parent que représente chaque élément"),
     ("Show the Files, Folders and Last modified columns", "Afficher les colonnes Fichiers, Dossiers et Dernière modification"),
     ("Sizes in GB", "Tailles en Go"),
     ("Sizes in KB", "Tailles en Ko"),
     ("Sizes in MB", "Tailles en Mo"),
     ("Sizes in TB", "Tailles en To"),
     ("Sizes in bytes", "Tailles en octets"),
-    ("Stop the running scan and keep what was found", "Arrêter l'analyse en cours en gardant ce qui a été trouvé"),
-    ("Settings", "Paramètres"),
-    ("To level 1", "Jusqu'au niveau 1"),
-    ("To level 2", "Jusqu'au niveau 2"),
-    ("To level 3", "Jusqu'au niveau 3"),
-    ("To level 4", "Jusqu'au niveau 4"),
-    ("To level 5", "Jusqu'au niveau 5"),
-    ("To level 6", "Jusqu'au niveau 6"),
     ("changed folders", "dossiers modifiés"),
     ("deleted", "supprimé"),
     ("folders", "dossiers"),
@@ -477,61 +460,212 @@ mod tests {
 
 #[cfg(test)]
 mod audit {
-    /// Every `tr("literal")` of the sources must be known to the French table `FR`.
-    #[test]
-    fn all_literal_labels_have_french() {
-        let mut missing = std::collections::BTreeSet::new();
+    use super::*;
+
+    /// Every `.rs` under `src`, as `(file name, text)`, the table itself aside.
+    fn sources() -> Vec<(String, String)> {
+        let mut out = Vec::new();
         let mut stack = vec![std::path::PathBuf::from("src")];
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
                     stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    let text = std::fs::read_to_string(&p).unwrap();
-                    // Labels handed to menu / ribbon helpers (`item(ui, "X", ..)`, `self.big(.., "X")`) are
-                    // translated later with `tr(label)`, so the literal itself must be audited too.
-                    for line in text.lines() {
-                        let l = line.trim();
-                        // Menu table entries (`leaf("caption", "hint", ..)`, `menu("caption", ..)`) and ribbon `cap("id", "english")`.
-                        let quoted: Vec<&str> = l.split('"').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, x)| x).collect();
-                        let from_table: Vec<&str> = if l.starts_with("leaf(\"") || l.starts_with("menu(\"") || l.contains(" leaf(\"") || l.contains(" menu(\"") {
-                            quoted.iter().take(2).copied().collect()
-                        } else if l.contains("cap(\"") {
-                            quoted.iter().skip(1).take(1).copied().collect()
-                        } else {
-                            Vec::new()
-                        };
-                        for lit in from_table.into_iter().filter(|x| !x.is_empty() && *x != "hint") {
-                            if !crate::i18n::is_translated("fr", lit) {
-                                missing.insert(lit.to_string());
-                            }
-                        }
-                        let lit = if let Some(r) = l.strip_prefix("item(ui, \"") {
-                            r.split('"').next()
-                        } else if l.starts_with("self.big(") && l.ends_with("\");") {
-                            l[..l.len() - 3].rsplit('"').next()
-                        } else {
-                            None
-                        };
-                        if let Some(lit) = lit.filter(|x| !x.is_empty() && !x.contains(',')) {
-                            if !crate::i18n::is_translated("fr", lit) && super::lookup(lit).is_none() {
-                                missing.insert(lit.to_string());
-                            }
-                        }
+                } else if p.extension().is_some_and(|x| x == "rs") && p.file_name().and_then(|n| n.to_str()) != Some("i18n_fr.rs") {
+                    out.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The text between the quotes of a line (`"a", "b"` gives `a` and `b`), with its escapes resolved.
+    fn quoted(line: &str) -> Vec<String> {
+        line.split('"').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, x)| x.replace("\\\\", "\\").replace("\\\"", "\"")).collect()
+    }
+
+    /// The parts of a format literal around its `{...}`: `"Level {n} of {total}"` gives `["Level ", " of ", ""]`.
+    fn pieces(format: &str) -> Vec<&str> {
+        let (mut out, mut rest) = (Vec::new(), format);
+        while let Some(i) = rest.find('{') {
+            let Some(j) = rest[i..].find('}') else { break };
+            out.push(&rest[..i]);
+            rest = &rest[i + j + 1..];
+        }
+        out.push(rest);
+        out
+    }
+
+    /// Does the literal `l` show the key: is it the key once accelerators are removed, or one of its
+    /// formats filled in (`"Level {n}"` shows "Level 1")?
+    fn shows(l: &str, key: &str) -> bool {
+        if crate::i18n::strip_accel(l) == key {
+            return true;
+        }
+        let p = pieces(l);
+        if p.len() == 1 || p.iter().map(|s| s.len()).sum::<usize>() < 4 {
+            return false;
+        }
+        let mut rest = key.strip_prefix(p[0]).unwrap_or("");
+        for mid in &p[1..p.len() - 1] {
+            match rest.find(mid) {
+                Some(i) => rest = &rest[i + mid.len()..],
+                None => return false,
+            }
+        }
+        p.last().is_some_and(|last| last.is_empty() || rest.ends_with(last))
+    }
+
+    /// The lines of a file before its test module (tests speak English freely).
+    fn production(text: &str) -> Vec<&str> {
+        let lines: Vec<&str> = text.lines().collect();
+        let is_test_attr = |l: &str| l.trim_start().starts_with("#[cfg(") && l.contains("test");
+        let cut = lines
+            .windows(2)
+            .position(|w| is_test_attr(w[0]) && (w[0].contains("mod ") && w[0].contains('{') || w[1].trim_start().starts_with("mod ")))
+            .unwrap_or(lines.len());
+        lines[..cut].to_vec()
+    }
+
+    /// Every `tr("literal")` of the sources must be known to the French table `FR`.
+    #[test]
+    fn all_literal_labels_have_french() {
+        let mut missing = std::collections::BTreeSet::new();
+        for (_, text) in sources() {
+            // Labels handed to menu / ribbon helpers (`item(ui, "X", ..)`, `self.big(.., "X")`) are
+            // translated later with `tr(label)`, so the literal itself must be audited too.
+            for line in text.lines() {
+                let l = line.trim();
+                // Menu table entries (`leaf("caption", "hint", ..)`, `menu("caption", ..)`) and ribbon `cap("id", "english")`.
+                let quoted: Vec<&str> = l.split('"').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, x)| x).collect();
+                let from_table: Vec<&str> = if l.starts_with("leaf(\"") || l.starts_with("menu(\"") || l.contains(" leaf(\"") || l.contains(" menu(\"") {
+                    quoted.iter().take(2).copied().collect()
+                } else if l.contains("cap(\"") {
+                    quoted.iter().skip(1).take(1).copied().collect()
+                } else {
+                    Vec::new()
+                };
+                for lit in from_table.into_iter().filter(|x| !x.is_empty() && *x != "hint") {
+                    if !crate::i18n::is_translated("fr", lit) {
+                        missing.insert(lit.to_string());
                     }
-                    let mut rest = text.as_str();
-                    while let Some(i) = rest.find("tr(\"") {
-                        rest = &rest[i + 4..];
-                        let Some(j) = rest.find('"') else { break };
-                        let lit = &rest[..j];
-                        if !lit.is_empty() && !matches!(lit, "%%" | "Totally invented label 42" | "literal" | "Some English label" | "not in the table" | "hint") && !lit.contains('\\') && !crate::i18n::is_translated("fr", lit) && super::lookup(lit).is_none() {
-                            missing.insert(lit.to_string());
-                        }
+                }
+                let lit = if let Some(r) = l.strip_prefix("item(ui, \"") {
+                    r.split('"').next()
+                } else if l.starts_with("self.big(") && l.ends_with("\");") {
+                    l[..l.len() - 3].rsplit('"').next()
+                } else {
+                    None
+                };
+                if let Some(lit) = lit.filter(|x| !x.is_empty() && !x.contains(',')) {
+                    if !crate::i18n::is_translated("fr", lit) && super::lookup(lit).is_none() {
+                        missing.insert(lit.to_string());
                     }
+                }
+            }
+            let mut rest = text.as_str();
+            while let Some(i) = rest.find("tr(\"") {
+                rest = &rest[i + 4..];
+                let Some(j) = rest.find('"') else { break };
+                let lit = &rest[..j];
+                if !lit.is_empty() && !matches!(lit, "%%" | "Totally invented label 42" | "literal" | "Some English label" | "not in the table" | "hint") && !lit.contains('\\') && !crate::i18n::is_translated("fr", lit) && super::lookup(lit).is_none() {
+                    missing.insert(lit.to_string());
                 }
             }
         }
         assert!(missing.is_empty(), "no French for: {missing:#?}");
+    }
+
+    /// A label can reach the interface through a variable (`tr(kind)`), where the audit above cannot
+    /// see it: so any text of the program that reads like a message must be in the table.
+    #[test]
+    fn text_that_reads_like_a_message_has_french() {
+        /// Files whose English is by design: the command line, the crash report, the exports, the renderers.
+        const ENGLISH_BY_DESIGN: &[&str] = &["cli.rs", "main.rs", "update.rs", "launch.rs", "software.rs", "export.rs", "ui_tests.rs"];
+        /// Shown as written, on purpose; an entry that no longer matches anything is removed.
+        const AS_IS: &[(&str, &str)] = &[
+            ("Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore", "a command to copy and run as administrator"),
+            ("Dism.exe /Online /Cleanup-Image /StartComponentCleanup", "a command to copy and run as administrator"),
+            ("English (en)", "a language is named in its own words"),
+            ("ProgramFiles(x86)", "the name of an environment variable"),
+            ("Recycle Bin is only supported on Windows", "the message of a build on another system"),
+        ];
+        let looks_shown = |l: &str| {
+            let t = l.trim();
+            let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            words.len() >= 2 && t.starts_with(char::is_uppercase) && words.iter().any(|w| w.chars().any(char::is_lowercase)) && !t.contains("://") && !t.contains("::") && !t.contains('=') && !t.contains('\\')
+        };
+        let mut missing = std::collections::BTreeSet::new();
+        let mut allowed_seen = std::collections::BTreeSet::new();
+        for (file, text) in sources() {
+            let name = file.rsplit(['\\', '/']).next().unwrap_or(&file);
+            let english = ENGLISH_BY_DESIGN.contains(&name);
+            for line in production(&text).into_iter().filter(|l| !l.trim_start().starts_with("//")) {
+                for lit in quoted(line) {
+                    if !looks_shown(&lit) {
+                        continue;
+                    }
+                    if let Some((allowed, _)) = AS_IS.iter().find(|(a, _)| *a == lit) {
+                        allowed_seen.insert(allowed.to_string());
+                    } else if !english && !FR.iter().any(|(en, _)| shows(&lit, en)) {
+                        missing.insert(format!("{lit} ({name})"));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "text shown without French (add it to the table, or to AS_IS with a reason): {missing:#?}");
+        let stale: Vec<&str> = AS_IS.iter().map(|(a, _)| *a).filter(|a| !allowed_seen.contains(*a)).collect();
+        assert!(stale.is_empty(), "AS_IS entries nothing shows any more: {stale:?}");
+    }
+
+    /// Nothing shows these any more. `lookup` drops the accelerators of what it is asked for, so a key
+    /// that holds one can never match either.
+    #[test]
+    fn every_entry_is_still_shown_somewhere() {
+        // The UI tests name labels to look for; what they show does not count.
+        let literals: Vec<String> = sources().into_iter().filter(|(file, _)| !file.ends_with("ui_tests.rs")).flat_map(|(_, t)| t.lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(quoted).collect::<Vec<String>>()).collect();
+        let dead: Vec<&str> = FR.iter().filter(|(en, _)| en.contains('&') || !literals.iter().any(|l| shows(l, en))).map(|(en, _)| *en).collect();
+        assert!(dead.is_empty(), "dead entries: {dead:#?}");
+    }
+
+    #[test]
+    fn french_keeps_the_placeholders_and_the_edges_and_hides_no_bidi_control() {
+        fn placeholders(s: &str) -> Vec<&str> {
+            let mut v: Vec<&str> = s.split('{').skip(1).filter_map(|r| r.split('}').next()).collect();
+            v.sort_unstable();
+            v
+        }
+        let mut bad = Vec::new();
+        for (en, fr) in FR.iter().copied() {
+            if en.trim().is_empty() || fr.trim().is_empty() {
+                bad.push(format!("empty text: {en:?}"));
+            }
+            // `{}` and `{name}` are filled in by name: a translation must keep every one of them.
+            if placeholders(en) != placeholders(fr) {
+                bad.push(format!("{en:?} has {:?} but {fr:?} has {:?}", placeholders(en), placeholders(fr)));
+            }
+            if (en != en.trim()) != (fr != fr.trim()) {
+                bad.push(format!("{fr:?} does not start and end with a space as {en:?} does"));
+            }
+            // Bidirectional overrides reorder what follows them: a spoofed file name, a wrong label.
+            if fr.chars().any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')) {
+                bad.push(format!("{fr:?} holds a bidirectional control"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// The interface addresses the user as "vous".
+    #[test]
+    fn french_addresses_the_user_formally() {
+        const INFORMAL: &[&str] = &["tu", "toi", "ton", "ta", "tes", "tien", "tienne"];
+        let mut hits = Vec::new();
+        for (en, fr) in FR {
+            let words: Vec<String> = fr.split(|c: char| !c.is_alphabetic() && c != '\'').map(|w| w.to_lowercase()).collect();
+            if words.iter().any(|w| INFORMAL.contains(&w.as_str()) || w.starts_with("t'")) {
+                hits.push(format!("{en:?} -> {fr:?}"));
+            }
+        }
+        assert!(hits.is_empty(), "the interface says tu: {hits:#?}");
     }
 }
