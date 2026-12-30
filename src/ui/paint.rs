@@ -113,6 +113,7 @@ pub enum Icon {
     Units,
     Open,
     Exclude,
+    Recover,
 }
 
 /// Draw `icon` inside `r` (about 28 px). `enabled` greys the glyph out.
@@ -243,6 +244,15 @@ pub fn icon(p: &Painter, r: Rect, ic: Icon, enabled: bool) {
         Icon::Exclude => {
             p.circle_filled(c, s * 0.42, g(Color32::from_rgb(200, 70, 60)));
             p.line_segment([c + vec2(-s * 0.22, 0.0), c + vec2(s * 0.22, 0.0)], st(3.0, white));
+        }
+        // A file brought back: the page, and an arrow standing for the copy to another drive.
+        Icon::Recover => {
+            page(p, Rect::from_center_size(c + vec2(-s * 0.08, -s * 0.08), vec2(s * 0.6, s * 0.8)), true);
+            let k = c + vec2(s * 0.16, s * 0.22);
+            let a = s * 0.13;
+            p.circle_filled(k, s * 0.27, blue);
+            p.line_segment([k + vec2(a, 0.0), k + vec2(-a * 0.6, 0.0)], st(2.2, white));
+            p.add(Shape::convex_polygon(vec![k + vec2(-a * 0.6, -a * 0.6), k + vec2(-a * 0.6, a * 0.6), k + vec2(-a * 1.3, 0.0)], white, Stroke::NONE));
         }
     }
 }

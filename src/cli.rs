@@ -60,6 +60,11 @@ pub struct CliOptions {
     /// `--fast`: read the NTFS Master File Table of a whole drive (administrator only), falling
     /// back to the regular scan with a message when it cannot be used.
     pub fast: bool,
+    /// `--deleted`: list the deleted files of a whole NTFS drive (administrator only), with the place
+    /// their data still lies. Nothing is written to the drive.
+    pub deleted: bool,
+    /// `--recover DIR`: with `--deleted`, copy the listed files to `DIR`, on another drive.
+    pub recover: Option<PathBuf>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<CliOptions, String> {
@@ -90,6 +95,11 @@ pub fn parse_args(args: &[String]) -> Result<CliOptions, String> {
                 o.fail_over = Some(bytes);
             }
             "--fast" => o.fast = true,
+            "--deleted" => o.deleted = true,
+            "--recover" => {
+                i += 1;
+                o.recover = Some(PathBuf::from(args.get(i).ok_or("--recover needs a folder")?));
+            }
             other if !other.starts_with('-') => o.target = PathBuf::from(other),
             other => return Err(format!("unknown option {other}")),
         }
@@ -245,6 +255,10 @@ pub fn run(args: &[String]) {
         println!("\n  {} - {}", "Strata".bold().yellow(), "CLI mode".white());
         println!("  Target: {}\n", abs.display().to_string().cyan());
     }
+    if opts.deleted {
+        run_deleted(std::path::Path::new(&abs), &opts);
+        return;
+    }
     let res = if opts.fast {
         let (progress, cancel) = (crate::scan::walker::Progress::default(), std::sync::atomic::AtomicBool::new(false));
         match crate::scan::mft::try_fast_scan(&abs, &progress, &cancel, &[]) {
@@ -323,6 +337,122 @@ pub fn run(args: &[String]) {
     }
 }
 
+/// `--deleted`: the deleted files of a drive and the place of their data, then `--recover DIR`.
+fn run_deleted(root: &std::path::Path, opts: &CliOptions) {
+    use crate::scan::deleted::{copy_deleted, list_deleted, DataState, DeletedData};
+    let (progress, cancel) = (crate::scan::walker::Progress::default(), std::sync::atomic::AtomicBool::new(false));
+    fn refused(e: &crate::scan::mft::FastScanError) -> ! {
+        eprintln!("error: {}", deleted_refusal_text(e));
+        std::process::exit(4);
+    }
+    let scan = list_deleted(root, &progress, &cancel).unwrap_or_else(|e| refused(&e));
+    let state = |s: DataState| match s {
+        DataState::Free => "free",
+        DataState::PartlyReused => "partly reused",
+        DataState::Reused => "reused",
+        DataState::Unknown => "unknown",
+    };
+    let recovered = opts.recover.as_ref().map(|given| {
+        let dest = std::fs::canonicalize(given).unwrap_or_else(|_| given.clone());
+        if let Err(e) = crate::scan::deleted::destination_problem(root, &dest) {
+            eprintln!("error: {e}");
+            std::process::exit(4);
+        }
+        let mut report = Vec::new();
+        let summary = copy_deleted(root, &scan.files, &dest, &progress, &cancel, |path, outcome| report.push((path, outcome))).unwrap_or_else(|e| refused(&e));
+        (dest, summary, report)
+    });
+    if opts.json {
+        let files: Vec<serde_json::Value> = scan
+            .files
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "record": f.record,
+                    "sequence": f.sequence,
+                    "folder": f.folder,
+                    "name": f.name,
+                    "size_bytes": f.size,
+                    "modified_unix": f.modified,
+                    "extents": match &f.data { DeletedData::Resident(_) => 0, DeletedData::Extents(p) => p.len() },
+                    "state": state(f.state),
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "root": root.display().to_string(),
+            "deleted": files,
+            "count": scan.files.len(),
+            "truncated": scan.truncated,
+            "bitmap": scan.bitmap,
+            "records": scan.records,
+            "elapsed_secs": scan.elapsed.as_secs_f64(),
+            "recovered": recovered.as_ref().map(|(dest, summary, _)| serde_json::json!({
+                "folder": dest.display().to_string(),
+                "files": summary.recovered,
+                "bytes": summary.bytes,
+                "zero_filled": summary.zero_filled,
+                "reused": summary.reused,
+                "failed": summary.failed,
+                "cancelled": summary.cancelled,
+            })),
+        });
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into()));
+    } else {
+        println!("  Mode: deleted files of the NTFS Master File Table\n");
+        let date = |unix: i64| chrono::DateTime::from_timestamp(unix, 0).map_or_else(|| "-".to_string(), |d| d.format("%Y-%m-%d %H:%M").to_string());
+        for f in &scan.files {
+            let path = if f.folder.is_empty() { f.name.clone() } else { format!("{}\\{}", f.folder, f.name) };
+            println!("  {:>10}  {}  {:<14}  {}", format_bytes(f.size), date(f.modified), state(f.state), path);
+        }
+        println!(
+            "\n  {}: {}{} in {} {}{}",
+            "Deleted files".bold().white(),
+            scan.files.len().to_string().cyan(),
+            if scan.truncated { " (cut at the bound)" } else { "" },
+            scan.records.to_string().cyan(),
+            "records".cyan(),
+            format!("; {:.2?}", scan.elapsed).dimmed()
+        );
+        println!("  Data state: {}", if scan.bitmap { "from the allocation bitmap" } else { "unknown (allocation bitmap not read)" });
+        if let Some((dest, summary, report)) = &recovered {
+            println!(
+                "\n  {}: {} ({}) to {}; {} zero-filled, {} reused, {} failed\n",
+                "Recovered".bold().white(),
+                summary.recovered.to_string().cyan(),
+                format_bytes(summary.bytes),
+                dest.display(),
+                summary.zero_filled,
+                summary.reused,
+                summary.failed
+            );
+            for (path, outcome) in report {
+                match outcome {
+                    Ok(r) if r.zero_filled => println!("    zero-filled  {}", path.display()),
+                    Ok(_) => {}
+                    Err(e) => println!("    failed       {} ({e})", path.display()),
+                }
+            }
+        } else {
+            println!();
+        }
+    }
+    if recovered.as_ref().is_some_and(|(_, s, _)| s.failed > 0 || s.cancelled) {
+        std::process::exit(1);
+    }
+}
+
+/// Why the deleted files of a drive could not be listed, as the command line says it.
+pub fn deleted_refusal_text(e: &crate::scan::mft::FastScanError) -> String {
+    use crate::scan::mft::FastScanError;
+    match e {
+        FastScanError::OnlyWindows => "listing deleted files is only available on Windows".to_string(),
+        FastScanError::NeedsDrive => "listing deleted files needs a whole drive (for example C:\\)".to_string(),
+        FastScanError::NeedsAdmin => "listing deleted files needs administrator rights".to_string(),
+        FastScanError::Volume(what) => format!("cannot read the deleted files of this drive ({what})"),
+    }
+}
+
 /// Why the fast scan was not used, as the command line says it (the interface words it itself).
 pub fn fast_scan_text(e: &crate::scan::mft::FastScanError) -> String {
     use crate::scan::mft::FastScanError;
@@ -352,10 +482,24 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_deleted_search_says_why_and_stops_there() {
+        use crate::scan::mft::FastScanError::*;
+        for (e, word) in [(OnlyWindows, "Windows"), (NeedsDrive, "whole drive"), (NeedsAdmin, "administrator"), (Volume("torn".into()), "torn")] {
+            let text = deleted_refusal_text(&e);
+            assert!(text.contains(word) && !text.contains("regular scan"), "nothing else can list deleted files: {text}");
+        }
+    }
+
+    #[test]
     fn parses_flags_and_rejects_bad_ones() {
         let o = parse_args(&a(&["C:\\data", "-d", "5", "--export", "out.CSV", "--changes", "--cleanup"])).unwrap();
         assert_eq!((o.max_depth, o.changes, o.cleanup, o.fast), (5, true, true, false));
         assert!(parse_args(&a(&["D:\\", "--fast"])).unwrap().fast);
+        let d = parse_args(&a(&["D:\\", "--deleted", "--recover", "E:\\out", "--json"])).unwrap();
+        assert!(d.deleted && d.json);
+        assert_eq!(d.recover, Some(PathBuf::from("E:\\out")));
+        assert_eq!(parse_args(&a(&["D:\\"])).unwrap().recover, None);
+        assert!(parse_args(&a(&["--recover"])).is_err());
         assert_eq!(o.target, PathBuf::from("C:\\data"));
         assert_eq!(o.export, Some((PathBuf::from("out.CSV"), crate::export::Format::Csv)));
         assert_eq!(parse_args(&a(&[])).unwrap().max_depth, 3);

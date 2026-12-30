@@ -1,4 +1,5 @@
 mod chrome;
+mod deleted;
 mod deletion;
 mod dialogs;
 mod recycle;
@@ -389,6 +390,8 @@ pub struct App {
     root_unique_alloc: Option<u64>,
     props_hl: Option<(NodeId, u64, u64)>,
     system_copied: Option<String>,
+    /// "Deleted files" view: the drive, its deleted files, the ticks and a recovery in progress.
+    deleted: deleted::DeletedView,
     tree_gen: u64,
     treemap_cache: views::TreemapCache,
     dup_run: Option<DupRun>,
@@ -529,6 +532,7 @@ pub fn parse_view(name: &str) -> Option<ViewKind> {
         "cleanup" => ViewKind::Cleanup,
         "age" => ViewKind::Age,
         "system" => ViewKind::System,
+        "deleted" => ViewKind::Deleted,
         _ => return None,
     })
 }
@@ -773,6 +777,7 @@ impl App {
             root_unique_alloc: None,
             props_hl: None,
             system_copied: None,
+            deleted: deleted::DeletedView::default(),
             tree_gen: 0,
             treemap_cache: views::TreemapCache::default(),
             dup_run: None,
@@ -2320,6 +2325,10 @@ impl App {
             }
             return;
         }
+        if self.view == ViewKind::Deleted {
+            self.deleted_view(ui);
+            return;
+        }
         if self.view == ViewKind::Duplicates {
             if self.loaded.is_none() {
                 ui.label(tr("Scan a folder first."));
@@ -2373,7 +2382,7 @@ impl App {
             ViewKind::Oldest => {
                 ev = views::file_list_view(ui, self.oldest_cache.as_deref().unwrap_or(&[]), "oldest", self.selected)
             }
-            ViewKind::Tree | ViewKind::Duplicates | ViewKind::Compare | ViewKind::Cleanup | ViewKind::Age | ViewKind::System => {}
+            ViewKind::Tree | ViewKind::Duplicates | ViewKind::Compare | ViewKind::Cleanup | ViewKind::Age | ViewKind::System | ViewKind::Deleted => {}
         }
         let ctx = ui.ctx().clone();
         self.list_event(&ctx, ev);
@@ -2649,7 +2658,7 @@ impl App {
             // About a second into the scan: whatever tree is on screen then is the evidence.
             self.loaded.is_some() && self.shot.as_ref().is_some_and(|s| s.started.elapsed() > Duration::from_millis(1200))
         } else {
-            self.loaded.is_some() && self.handle.is_none() && (self.view != ViewKind::Duplicates || self.dup_result.is_some())
+            self.loaded.is_some() && self.handle.is_none() && (self.view != ViewKind::Duplicates || self.dup_result.is_some()) && self.deleted.settled()
         };
         ctx.request_repaint();
         if self.shot.as_ref().is_some_and(|s| s.started.elapsed() > Duration::from_secs(120)) {
@@ -3310,7 +3319,12 @@ impl App {
         self.poll_update(&ctx);
         self.poll_sub_scan();
         self.poll_duplicates();
-        if self.handle.is_some() || self.sub_scan.is_some() || self.dup_run.is_some() {
+        self.poll_deleted();
+        // The drive list of the "Deleted files" view follows the drives as they come and go.
+        if self.view == ViewKind::Deleted {
+            self.poll_drives(&ctx);
+        }
+        if self.handle.is_some() || self.sub_scan.is_some() || self.dup_run.is_some() || self.deleted.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.handle_keys(&ctx);
@@ -3401,7 +3415,7 @@ mod tests {
         assert!(parse_args(&["--view".into(), "nope".into()]).is_err());
         assert!(parse_args(&["--screenshot".into()]).is_err());
         assert!(parse_args(&["--bogus".into()]).is_err());
-        for v in ["tree", "treemap", "chart", "types", "largest", "oldest", "duplicates", "TREE"] {
+        for v in ["tree", "treemap", "chart", "types", "largest", "oldest", "duplicates", "deleted", "TREE"] {
             assert!(parse_view(v).is_some(), "{v}");
         }
     }

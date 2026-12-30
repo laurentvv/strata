@@ -61,6 +61,7 @@ pub(super) const HINTS: &[(&str, &str)] = &[
     ("Clean-up", "Folders that can usually be deleted safely (build output, caches...) and empty folders."),
     ("File age", "How much space was last modified in each age range."),
     ("System space", "Windows' own big files and folders that are easy to overlook, with how to reduce them."),
+    ("Deleted files", "Files deleted from a drive that the file system still describes, with a copy of them to another drive."),
     ("Filter", "Show only files matching a name, size, date or type."),
     ("Clear filter", "Remove the filter and show everything again."),
     ("Hide empty folders", "Do not list folders that hold no data."),
@@ -259,6 +260,7 @@ impl App {
                             (ViewKind::Cleanup, Icon::Exclude, "Clean-up"),
                             (ViewKind::Age, Icon::Oldest, "File age"),
                             (ViewKind::System, Icon::Drive, "System space"),
+                            (ViewKind::Deleted, Icon::Recover, "Deleted files"),
                         ] {
                             self.big(ui, &mut out, Cmd::SetView(v), ic, l);
                         }

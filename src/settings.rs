@@ -30,6 +30,8 @@ pub enum ViewKind {
     Age,
     /// Windows' own big files and folders that are easy to overlook.
     System,
+    /// Files deleted from a drive that its file system still describes.
+    Deleted,
 }
 
 impl ViewKind {

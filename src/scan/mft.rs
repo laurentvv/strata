@@ -35,13 +35,13 @@ const ROOT_RECORD: u64 = 5;
 const FIRST_USER_RECORD: u64 = 24;
 const REPARSE: u32 = 0x400;
 
-fn u16_at(b: &[u8], o: usize) -> Option<u16> {
+pub(super) fn u16_at(b: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
 }
-fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+pub(super) fn u32_at(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
-fn u64_at(b: &[u8], o: usize) -> Option<u64> {
+pub(super) fn u64_at(b: &[u8], o: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
 }
 
@@ -137,7 +137,7 @@ fn sector_size(record_size: usize, usa_count: usize) -> Option<usize> {
 }
 
 /// Undo the update-sequence-array protection. `None` when the record is torn/corrupt.
-fn apply_fixups(buf: &mut [u8], record_size: usize) -> Option<()> {
+pub(super) fn apply_fixups(buf: &mut [u8], record_size: usize) -> Option<()> {
     if buf.len() < record_size || !record_size.is_multiple_of(SECTOR) || buf.get(0..4)? != b"FILE" {
         return None;
     }
@@ -489,20 +489,133 @@ pub fn try_fast_scan(root: &Path, progress: &Progress, cancel: &AtomicBool, excl
     if !cfg!(windows) {
         return Err(FastScanError::OnlyWindows);
     }
-    let Some(letter) = volume_letter(root) else {
-        return Err(FastScanError::NeedsDrive);
-    };
-    if !is_elevated() {
-        return Err(FastScanError::NeedsAdmin);
-    }
     #[cfg(windows)]
     {
-        scan_volume(letter, root, progress, cancel, excludes)
+        let mut volume = Volume::open(root)?;
+        scan_volume(&mut volume, root, progress, cancel, excludes)
     }
     #[cfg(not(windows))]
     {
-        let _ = (letter, progress, cancel, excludes);
+        let _ = (root, progress, cancel, excludes);
         unreachable!()
+    }
+}
+
+/// Reading a volume at byte offsets. A real one serves whole sectors only.
+pub trait ReadAt {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()>;
+}
+
+/// Where the records of the Master File Table lie on a volume.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mft {
+    pub record_size: usize,
+    pub sector: usize,
+    /// Bytes read at once from the volume: a whole number of its sectors and of its records.
+    pub unit: usize,
+    pub cluster: u64,
+    /// Size of the volume in bytes and in clusters: nothing may lie past its end.
+    pub bytes: u64,
+    pub clusters: u64,
+    /// Byte offset of record 0.
+    pub start: u64,
+    /// Extents of the table, in record order (a hole holds unused records).
+    pub runs: Vec<Run>,
+    pub total_records: usize,
+}
+
+impl Mft {
+    /// The table as its first record describes it, checked against the size of the volume.
+    pub(super) fn new(boot: &Boot, first: &Record, volume_bytes: u64) -> Result<Mft, String> {
+        let (rs, cluster) = (boot.record_size, boot.bytes_per_cluster);
+        let start = boot.mft_lcn.checked_mul(cluster).filter(|&at| at < volume_bytes).ok_or("$MFT starts outside the volume")?;
+        if first.runs.is_empty() {
+            return Err("$MFT has no data runs".into());
+        }
+        if first.runs.iter().any(|r| r.lcn.is_some_and(|lcn| lcn.checked_mul(cluster).is_none_or(|at| at >= volume_bytes))) {
+            return Err("$MFT extents do not fit the volume".into());
+        }
+        let extents = run_bytes(&first.runs, cluster).ok_or("$MFT extents do not fit the volume")?;
+        let total_records = mft_records(first.size.ok_or("$MFT has no data size")?, extents, rs, volume_bytes - start + BOOT_SLACK)?;
+        Ok(Mft { record_size: rs, sector: boot.bytes_per_sector, unit: read_unit(rs, boot.bytes_per_sector), cluster, bytes: volume_bytes, clusters: volume_bytes / cluster, start, runs: first.runs.clone(), total_records })
+    }
+
+    /// Byte offset of record `n`: `None` past the table, or in a hole of it (an unused record).
+    pub fn record_offset(&self, n: u64) -> Option<u64> {
+        if n >= self.total_records as u64 {
+            return None;
+        }
+        let mut first_record = 0u64;
+        for run in &self.runs {
+            let count = run.len.checked_mul(self.cluster)? / self.record_size as u64;
+            if n < first_record.saturating_add(count) {
+                let at = run.lcn?.checked_mul(self.cluster)?;
+                return Some(at + (n - first_record) * self.record_size as u64);
+            }
+            first_record += count;
+        }
+        None
+    }
+
+    /// Read record `n` with the sectors that hold it: `Ok(None)` for an unused record or past the table.
+    pub fn read_record<V: ReadAt + ?Sized>(&self, vol: &mut V, n: u64) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(at) = self.record_offset(n) else { return Ok(None) };
+        let aligned = at - at % self.unit as u64;
+        let mut buf = vec![0u8; self.unit];
+        vol.read_at(aligned, &mut buf)?;
+        let skip = (at - aligned) as usize;
+        Ok(Some(buf[skip..skip + self.record_size].to_vec()))
+    }
+}
+
+/// An NTFS volume opened for reading only, with its checked geometry and its Master File Table.
+#[cfg(windows)]
+pub struct Volume {
+    file: std::fs::File,
+    pub mft: Mft,
+}
+
+#[cfg(windows)]
+impl Volume {
+    /// Open the volume of a drive root such as `C:\`, read its boot sector and the first record of
+    /// its MFT, and refuse what does not add up. Needs administrator rights.
+    pub fn open(root: &Path) -> Result<Volume, FastScanError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let bad = |what: &str| FastScanError::Volume(what.to_string());
+        let Some(letter) = volume_letter(root) else { return Err(FastScanError::NeedsDrive) };
+        if !is_elevated() {
+            return Err(FastScanError::NeedsAdmin);
+        }
+        let mut file = std::fs::File::open(format!("\\\\.\\{letter}:")).map_err(|e| bad(&e.to_string()))?;
+        let mut sector0 = vec![0u8; BOOT_BYTES];
+        file.read_exact(&mut sector0).map_err(|e| bad(&e.to_string()))?;
+        let boot = parse_boot(&sector0).ok_or_else(|| bad("not an NTFS volume"))?;
+        // The drive bounds everything read below: no part of the MFT can lie past its end.
+        let volume_bytes = super::volume_total_bytes(root).ok_or_else(|| bad("cannot measure the volume"))?;
+        let mft_at = boot.mft_lcn.checked_mul(boot.bytes_per_cluster).filter(|&at| at < volume_bytes).ok_or_else(|| bad("$MFT starts outside the volume"))?;
+        // Record 0 describes the MFT itself. The volume serves whole sectors only: read enough of them to
+        // hold the record (found on a real 4K-native volume, where a 1 KB read is refused).
+        let unit = read_unit(boot.record_size, boot.bytes_per_sector);
+        let mut buf = vec![0u8; unit];
+        file.seek(SeekFrom::Start(mft_at)).map_err(|e| bad(&e.to_string()))?;
+        file.read_exact(&mut buf).map_err(|e| bad(&e.to_string()))?;
+        let rs = boot.record_size;
+        let first = parse_record(&mut buf[..rs], rs, true).filter(|r| r.in_use && r.base == 0).ok_or_else(|| bad("cannot parse $MFT record"))?;
+        // A record says which one it is: the one at that address must be the first.
+        if u32_at(&buf[..rs], 0x2C) != Some(0) {
+            return Err(bad("the volume does not hold the start of its MFT where it says"));
+        }
+        let mft = Mft::new(&boot, &first, volume_bytes).map_err(|m| bad(&m))?;
+        Ok(Volume { file, mft })
+    }
+}
+
+#[cfg(windows)]
+impl ReadAt for Volume {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.read_exact(buf)
     }
 }
 
@@ -513,48 +626,24 @@ pub fn run_bytes(runs: &[Run], cluster: u64) -> Option<u64> {
 
 /// The free-space figure of a drive leaves out its boot region, which is not made of clusters: room
 /// allowed for it when the volume is used as the bound of what can lie on it.
-#[cfg(windows)]
 const BOOT_SLACK: u64 = 16 << 20;
 
 #[cfg(windows)]
-fn scan_volume(letter: char, root: &Path, progress: &Progress, cancel: &AtomicBool, excludes: &[PathBuf]) -> Result<ScanResult, FastScanError> {
-    use std::io::{Read, Seek, SeekFrom};
+fn scan_volume(vol: &mut Volume, root: &Path, progress: &Progress, cancel: &AtomicBool, excludes: &[PathBuf]) -> Result<ScanResult, FastScanError> {
     let start = std::time::Instant::now();
     let bad = |what: &str| FastScanError::Volume(what.to_string());
-    let mut vol = std::fs::File::open(format!("\\\\.\\{letter}:")).map_err(|e| bad(&e.to_string()))?;
-    let mut sector0 = vec![0u8; BOOT_BYTES];
-    vol.read_exact(&mut sector0).map_err(|e| bad(&e.to_string()))?;
-    let boot = parse_boot(&sector0).ok_or_else(|| bad("not an NTFS volume"))?;
-    let rs = boot.record_size;
-    // The drive bounds everything read below: no part of the MFT can lie past its end.
-    let volume_bytes = super::volume_total_bytes(root).ok_or_else(|| bad("cannot measure the volume"))?;
-    let mft_at = boot.mft_lcn.checked_mul(boot.bytes_per_cluster).filter(|&at| at < volume_bytes).ok_or_else(|| bad("$MFT starts outside the volume"))?;
-    // Record 0 describes the MFT itself. The volume serves whole sectors only: read enough of them to
-    // hold the record (found on a real 4K-native volume, where a 1 KB read is refused).
-    let unit = read_unit(rs, boot.bytes_per_sector);
-    let mut buf = vec![0u8; unit];
-    vol.seek(SeekFrom::Start(mft_at)).map_err(|e| bad(&e.to_string()))?;
-    vol.read_exact(&mut buf).map_err(|e| bad(&e.to_string()))?;
-    let mft = parse_record(&mut buf[..rs], rs, true).filter(|r| r.in_use && r.base == 0).ok_or_else(|| bad("cannot parse $MFT record"))?;
-    // A record says which one it is: the one at that address must be the first.
-    if u32_at(&buf[..rs], 0x2C) != Some(0) {
-        return Err(bad("the volume does not hold the start of its MFT where it says"));
-    }
-    if mft.runs.is_empty() {
-        return Err(bad("$MFT has no data runs"));
-    }
-    let extents = run_bytes(&mft.runs, boot.bytes_per_cluster).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
-    let total_records = mft_records(mft.size.ok_or_else(|| bad("$MFT has no data size"))?, extents, rs, volume_bytes - mft_at + BOOT_SLACK).map_err(|m| bad(&m))?;
+    let (rs, cluster, total_records) = (vol.mft.record_size, vol.mft.cluster, vol.mft.total_records);
     let mut records: Vec<Option<Record>> = Vec::with_capacity(total_records);
     let chunk: usize = 4 << 20; // multiple of every legal record size
     let mut chunk_buf = vec![0u8; chunk];
-    'outer: for run in &mft.runs {
-        let bytes = run.len.checked_mul(boot.bytes_per_cluster).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
+    'outer: for i in 0..vol.mft.runs.len() {
+        let run = vol.mft.runs[i].clone();
+        let bytes = run.len.checked_mul(cluster).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
         let Some(lcn) = run.lcn else {
             records.resize(((records.len() as u64).saturating_add(bytes / rs as u64).min(total_records as u64)) as usize, None);
             continue;
         };
-        let run_at = lcn.checked_mul(boot.bytes_per_cluster).filter(|&at| at < volume_bytes).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
+        let run_at = lcn.checked_mul(cluster).filter(|&at| at < vol.mft.bytes).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
         let mut done = 0u64;
         while done < bytes {
             if cancel.load(Ordering::Relaxed) || records.len() >= total_records {
@@ -562,8 +651,7 @@ fn scan_volume(letter: char, root: &Path, progress: &Progress, cancel: &AtomicBo
             }
             let n = (bytes - done).min(chunk as u64) as usize;
             let pos = run_at.checked_add(done).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
-            vol.seek(SeekFrom::Start(pos)).map_err(|e| bad(&e.to_string()))?;
-            vol.read_exact(&mut chunk_buf[..n]).map_err(|e| bad(&e.to_string()))?;
+            vol.read_at(pos, &mut chunk_buf[..n]).map_err(|e| bad(&e.to_string()))?;
             for rec in chunk_buf[..n].chunks_exact_mut(rs) {
                 if records.len() >= total_records {
                     break;
