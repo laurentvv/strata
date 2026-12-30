@@ -8,6 +8,11 @@
 //! Known limits: sizes held only in `$ATTRIBUTE_LIST`
 //! extension records are merged when the extension record is found, otherwise reported as 0;
 //! allocated size for resident data equals the logical size; reparse points are listed, never followed.
+//!
+//! Everything read here comes from the volume, so nothing is trusted twice: the geometry of the boot
+//! sector is validated before any offset is computed from it, the size of the `$MFT` must agree with the
+//! extents that hold it and with the volume, and every sum of untrusted values is checked. A volume that
+//! fails a check is refused (the caller falls back to the walker), never read with a wrong geometry.
 
 use super::model::{Node, NodeId, Tree, NONE};
 use super::walker::{Progress, ScanError, ScanResult};
@@ -15,7 +20,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Smallest sector a record can be written for (and the unit of the record size).
 const SECTOR: usize = 512;
+/// Boot sector read size: a whole number of sectors whichever the volume uses (512 to 4096 bytes),
+/// since a raw volume only serves whole sectors.
+const BOOT_BYTES: usize = 4096;
 const ATTR_STD_INFO: u32 = 0x10;
 const ATTR_FILE_NAME: u32 = 0x30;
 const ATTR_DATA: u32 = 0x80;
@@ -116,19 +125,33 @@ fn entry_name(r: &Record, k: u64) -> Option<&String> {
     }
 }
 
+/// Size of the pieces the update sequence protects: one entry per piece. 512 bytes on every volume
+/// met so far, 4K-native drives included (they keep 1 KB records with 512-byte fixups); anything else
+/// is not an NTFS record.
+fn sector_size(record_size: usize, usa_count: usize) -> Option<usize> {
+    let sectors = usa_count.checked_sub(1)?;
+    if sectors == 0 || !record_size.is_multiple_of(sectors) {
+        return None;
+    }
+    matches!(record_size / sectors, 512 | 4096).then(|| record_size / sectors)
+}
+
 /// Undo the update-sequence-array protection. `None` when the record is torn/corrupt.
 fn apply_fixups(buf: &mut [u8], record_size: usize) -> Option<()> {
     if buf.len() < record_size || !record_size.is_multiple_of(SECTOR) || buf.get(0..4)? != b"FILE" {
         return None;
     }
     let usa_off = u16_at(buf, 4)? as usize;
-    let usa_cnt = u16_at(buf, 6)? as usize;
-    if usa_cnt != record_size / SECTOR + 1 || usa_off + usa_cnt * 2 > record_size {
+    // Taken from the record itself rather than assumed: the check of every sector tail below is what
+    // proves it right.
+    let sector = sector_size(record_size, u16_at(buf, 6)? as usize)?;
+    let usa_cnt = record_size / sector + 1;
+    if usa_off + usa_cnt * 2 > record_size {
         return None;
     }
     let check = [buf[usa_off], buf[usa_off + 1]];
     for i in 1..usa_cnt {
-        let end = i * SECTOR;
+        let end = i * sector;
         if buf[end - 2..end] != check {
             return None;
         }
@@ -229,33 +252,61 @@ pub fn parse_record(buf: &mut [u8], record_size: usize, want_runs: bool) -> Opti
 /// Volume geometry from the NTFS boot sector.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Boot {
+    pub bytes_per_sector: usize,
     pub bytes_per_cluster: u64,
     pub mft_lcn: u64,
     pub record_size: usize,
+    /// Size of the volume in sectors (the reader checks that it fits the drive).
+    pub total_sectors: u64,
+}
+
+/// Length of the read that fetches the first MFT record: a volume only serves whole sectors, and a
+/// record may be shorter than one (Windows keeps 1 KB records on 4K-native drives). Both sizes are
+/// powers of two, so the larger one is a whole number of both.
+pub fn read_unit(record_size: usize, bytes_per_sector: usize) -> usize {
+    record_size.max(bytes_per_sector)
 }
 
 pub fn parse_boot(b: &[u8]) -> Option<Boot> {
     if b.len() < 0x48 || b.get(3..11)? != b"NTFS    " {
         return None;
     }
+    // Only real geometries are accepted: every offset below is computed from these, so a torn or foreign
+    // sector must stop here instead of sending reads to random places.
     let bps = u16_at(b, 0x0B)? as u64;
     let spc = *b.get(0x0D)? as u64;
-    if bps == 0 || spc == 0 {
+    if !matches!(bps, 512 | 1024 | 2048 | 4096) || !spc.is_power_of_two() {
         return None;
     }
-    let bpc = bps.checked_mul(spc)?;
+    let bpc = bps * spc;
     let c = b[0x40] as i8;
     let record_size = if c > 0 {
-        (c as u64).checked_mul(bpc)?
+        c as u64 * bpc
     } else if (-63..=-1).contains(&c) {
         1u64 << (-c as u32)
     } else {
         return None;
-    } as usize;
-    if record_size < SECTOR || !record_size.is_multiple_of(SECTOR) || record_size > 64 * 1024 {
+    };
+    // The record size is always a power of two (clusters per record when positive, a shift when negative).
+    if record_size < SECTOR as u64 || !record_size.is_multiple_of(SECTOR as u64) || record_size > 64 * 1024 || !record_size.is_power_of_two() {
         return None;
     }
-    Some(Boot { bytes_per_cluster: bpc, mft_lcn: u64_at(b, 0x30)?, record_size })
+    let total_sectors = u64_at(b, 0x28)?;
+    (total_sectors > 0).then_some(Boot { bytes_per_sector: bps as usize, bytes_per_cluster: bpc, mft_lcn: u64_at(b, 0x30)?, record_size: record_size as usize, total_sectors })
+}
+
+/// Number of records of the `$MFT`, from the size of its `$DATA`. That size is read from the volume, so
+/// it must agree with the extents that hold it (they are never shorter than the data) and both must fit
+/// in `room`, the bytes the volume has left after the start of the `$MFT`: a corrupt value must never
+/// make the reader reserve memory for records that cannot exist.
+pub fn mft_records(mft_size: u64, extent_bytes: u64, record_size: usize, room: u64) -> Result<usize, String> {
+    if mft_size == 0 || mft_size > extent_bytes {
+        return Err("$MFT size disagrees with its extents".into());
+    }
+    if extent_bytes > room {
+        return Err("$MFT is larger than its volume".into());
+    }
+    usize::try_from(mft_size / record_size as u64).map_err(|_| "$MFT holds more records than can be counted".to_string())
 }
 
 /// Build the arena tree from parsed records (index = record number). `volume_root` names node 0.
@@ -361,15 +412,16 @@ pub fn build_tree(records: Vec<Option<Record>>, volume_root: &str) -> Tree {
         p.child_start = start as u32;
         p.child_len = count;
     }
-    // Aggregate bottom-up: parents always have a smaller index than their children.
+    // Aggregate bottom-up: parents always have a smaller index than their children. The sizes come from
+    // the volume: a corrupt one is clamped rather than allowed to wrap the total.
     for i in (1..tree.nodes.len()).rev() {
         let (p, size, alloc, files, dirs, is_dir) = {
             let n = &tree.nodes[i];
             (n.parent as usize, n.size, n.alloc, n.files, n.dirs, n.is_dir)
         };
         let pn = &mut tree.nodes[p];
-        pn.size += size;
-        pn.alloc += alloc;
+        pn.size = pn.size.saturating_add(size);
+        pn.alloc = pn.alloc.saturating_add(alloc);
         if is_dir {
             pn.files += files;
             pn.dirs += dirs + 1;
@@ -420,21 +472,32 @@ pub fn volume_letter(root: &Path) -> Option<char> {
     ok.then(|| (b[0] as char).to_ascii_uppercase())
 }
 
-/// Why the fast path cannot be used (`Err`) or the scan result (`Ok`).
-/// Callers fall back to the walker on `Err` and show the message.
-pub fn try_fast_scan(root: &Path, progress: &Progress, cancel: &AtomicBool, excludes: &[PathBuf]) -> Result<ScanResult, String> {
+/// Why the fast path cannot be used (`Err`); callers fall back to the walker and say so. Each caller
+/// words it (the command line in English, the interface in the user's language).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FastScanError {
+    OnlyWindows,
+    /// It needs a whole drive (a volume root such as `C:\`).
+    NeedsDrive,
+    NeedsAdmin,
+    /// The volume could not be read as NTFS; what was found.
+    Volume(String),
+}
+
+/// The fast scan, when it can be used (`Ok`); otherwise why not.
+pub fn try_fast_scan(root: &Path, progress: &Progress, cancel: &AtomicBool, excludes: &[PathBuf]) -> Result<ScanResult, FastScanError> {
     if !cfg!(windows) {
-        return Err("Fast NTFS scan is only available on Windows; using the regular scan".into());
+        return Err(FastScanError::OnlyWindows);
     }
     let Some(letter) = volume_letter(root) else {
-        return Err("Fast NTFS scan needs a whole drive (for example C:\\); using the regular scan".into());
+        return Err(FastScanError::NeedsDrive);
     };
     if !is_elevated() {
-        return Err("Fast NTFS scan needs administrator rights; using the regular scan".into());
+        return Err(FastScanError::NeedsAdmin);
     }
     #[cfg(windows)]
     {
-        scan_volume(letter, root, progress, cancel, excludes).map_err(|e| format!("Fast NTFS scan failed ({e}); using the regular scan"))
+        scan_volume(letter, root, progress, cancel, excludes)
     }
     #[cfg(not(windows))]
     {
@@ -443,42 +506,64 @@ pub fn try_fast_scan(root: &Path, progress: &Progress, cancel: &AtomicBool, excl
     }
 }
 
+/// Total length in bytes of the extents of a run list, or `None` when it overflows.
+pub fn run_bytes(runs: &[Run], cluster: u64) -> Option<u64> {
+    runs.iter().try_fold(0u64, |sum, r| r.len.checked_mul(cluster).and_then(|b| sum.checked_add(b)))
+}
+
+/// The free-space figure of a drive leaves out its boot region, which is not made of clusters: room
+/// allowed for it when the volume is used as the bound of what can lie on it.
 #[cfg(windows)]
-fn scan_volume(letter: char, root: &Path, progress: &Progress, cancel: &AtomicBool, excludes: &[PathBuf]) -> Result<ScanResult, String> {
+const BOOT_SLACK: u64 = 16 << 20;
+
+#[cfg(windows)]
+fn scan_volume(letter: char, root: &Path, progress: &Progress, cancel: &AtomicBool, excludes: &[PathBuf]) -> Result<ScanResult, FastScanError> {
     use std::io::{Read, Seek, SeekFrom};
     let start = std::time::Instant::now();
-    let mut vol = std::fs::File::open(format!("\\\\.\\{letter}:")).map_err(|e| e.to_string())?;
-    let mut sector0 = vec![0u8; SECTOR];
-    vol.read_exact(&mut sector0).map_err(|e| e.to_string())?;
-    let boot = parse_boot(&sector0).ok_or("not an NTFS volume")?;
+    let bad = |what: &str| FastScanError::Volume(what.to_string());
+    let mut vol = std::fs::File::open(format!("\\\\.\\{letter}:")).map_err(|e| bad(&e.to_string()))?;
+    let mut sector0 = vec![0u8; BOOT_BYTES];
+    vol.read_exact(&mut sector0).map_err(|e| bad(&e.to_string()))?;
+    let boot = parse_boot(&sector0).ok_or_else(|| bad("not an NTFS volume"))?;
     let rs = boot.record_size;
-    // Record 0 describes the MFT itself.
-    let mut buf = vec![0u8; rs.max(SECTOR)];
-    vol.seek(SeekFrom::Start(boot.mft_lcn * boot.bytes_per_cluster)).map_err(|e| e.to_string())?;
-    vol.read_exact(&mut buf[..rs]).map_err(|e| e.to_string())?;
-    let mft = parse_record(&mut buf[..rs], rs, true).ok_or("cannot parse $MFT record")?;
-    let total_records = (mft.size.ok_or("$MFT has no data size")? as usize) / rs;
-    if mft.runs.is_empty() {
-        return Err("$MFT has no data runs".into());
+    // The drive bounds everything read below: no part of the MFT can lie past its end.
+    let volume_bytes = super::volume_total_bytes(root).ok_or_else(|| bad("cannot measure the volume"))?;
+    let mft_at = boot.mft_lcn.checked_mul(boot.bytes_per_cluster).filter(|&at| at < volume_bytes).ok_or_else(|| bad("$MFT starts outside the volume"))?;
+    // Record 0 describes the MFT itself. The volume serves whole sectors only: read enough of them to
+    // hold the record (found on a real 4K-native volume, where a 1 KB read is refused).
+    let unit = read_unit(rs, boot.bytes_per_sector);
+    let mut buf = vec![0u8; unit];
+    vol.seek(SeekFrom::Start(mft_at)).map_err(|e| bad(&e.to_string()))?;
+    vol.read_exact(&mut buf).map_err(|e| bad(&e.to_string()))?;
+    let mft = parse_record(&mut buf[..rs], rs, true).filter(|r| r.in_use && r.base == 0).ok_or_else(|| bad("cannot parse $MFT record"))?;
+    // A record says which one it is: the one at that address must be the first.
+    if u32_at(&buf[..rs], 0x2C) != Some(0) {
+        return Err(bad("the volume does not hold the start of its MFT where it says"));
     }
+    if mft.runs.is_empty() {
+        return Err(bad("$MFT has no data runs"));
+    }
+    let extents = run_bytes(&mft.runs, boot.bytes_per_cluster).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
+    let total_records = mft_records(mft.size.ok_or_else(|| bad("$MFT has no data size"))?, extents, rs, volume_bytes - mft_at + BOOT_SLACK).map_err(|m| bad(&m))?;
     let mut records: Vec<Option<Record>> = Vec::with_capacity(total_records);
     let chunk: usize = 4 << 20; // multiple of every legal record size
     let mut chunk_buf = vec![0u8; chunk];
     'outer: for run in &mft.runs {
-        let bytes = run.len * boot.bytes_per_cluster;
+        let bytes = run.len.checked_mul(boot.bytes_per_cluster).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
         let Some(lcn) = run.lcn else {
-            records.resize((records.len() + (bytes as usize) / rs).min(total_records), None);
+            records.resize(((records.len() as u64).saturating_add(bytes / rs as u64).min(total_records as u64)) as usize, None);
             continue;
         };
+        let run_at = lcn.checked_mul(boot.bytes_per_cluster).filter(|&at| at < volume_bytes).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
         let mut done = 0u64;
         while done < bytes {
             if cancel.load(Ordering::Relaxed) || records.len() >= total_records {
                 break 'outer;
             }
-            let n = ((bytes - done) as usize).min(chunk);
-            let pos = lcn * boot.bytes_per_cluster + done;
-            vol.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
-            vol.read_exact(&mut chunk_buf[..n]).map_err(|e| e.to_string())?;
+            let n = (bytes - done).min(chunk as u64) as usize;
+            let pos = run_at.checked_add(done).ok_or_else(|| bad("$MFT extents do not fit the volume"))?;
+            vol.seek(SeekFrom::Start(pos)).map_err(|e| bad(&e.to_string()))?;
+            vol.read_exact(&mut chunk_buf[..n]).map_err(|e| bad(&e.to_string()))?;
             for rec in chunk_buf[..n].chunks_exact_mut(rs) {
                 if records.len() >= total_records {
                     break;
@@ -672,16 +757,24 @@ mod tests {
         assert_eq!(rec.links, vec![(25, "link two.bin".to_string()), (24, "link three.bin".to_string())], "a repeated name is kept once");
     }
 
-    #[test]
-    fn boot_sector() {
-        let mut b = vec![0u8; 512];
+    /// A boot sector of `bytes_per_sector` with `total_sectors` sectors and 8 sectors per cluster.
+    fn a_boot_sector(bytes_per_sector: u16, total_sectors: u64) -> Vec<u8> {
+        let mut b = vec![0u8; BOOT_BYTES];
         b[3..11].copy_from_slice(b"NTFS    ");
-        b[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
+        b[0x0B..0x0D].copy_from_slice(&bytes_per_sector.to_le_bytes());
         b[0x0D] = 8;
+        b[0x28..0x30].copy_from_slice(&total_sectors.to_le_bytes());
         b[0x30..0x38].copy_from_slice(&786_432u64.to_le_bytes());
         b[0x40] = 0xF6; // -10 => 1024-byte records
+        b
+    }
+
+    #[test]
+    fn boot_sector() {
+        let b = a_boot_sector(512, 61_440_000);
         let boot = parse_boot(&b).unwrap();
-        assert_eq!(boot, Boot { bytes_per_cluster: 4096, mft_lcn: 786_432, record_size: 1024 });
+        assert_eq!(boot, Boot { bytes_per_sector: 512, bytes_per_cluster: 4096, mft_lcn: 786_432, record_size: 1024, total_sectors: 61_440_000 });
+        let mut b = b;
         b[0x40] = 1; // 1 cluster per record => 4096
         assert_eq!(parse_boot(&b).unwrap().record_size, 4096);
         // Malformed negative shifts (0x80 = -128, 0xC0 = -64, 0x00 = 0) must return None without panicking.
@@ -692,6 +785,117 @@ mod tests {
         b[0x40] = 0xF6;
         b[3] = b'X';
         assert!(parse_boot(&b).is_none());
+    }
+
+    #[test]
+    fn only_real_geometries_are_accepted() {
+        // A 4K-native drive: 4096-byte sectors, one sector per cluster, a 4096-byte record (-12).
+        let mut b = a_boot_sector(4096, 7_680_000);
+        b[0x0D] = 1;
+        b[0x40] = 0xF4;
+        assert_eq!(parse_boot(&b), Some(Boot { bytes_per_sector: 4096, bytes_per_cluster: 4096, mft_lcn: 786_432, record_size: 4096, total_sectors: 7_680_000 }));
+        // What Windows actually writes on such a drive (seen on a real volume): 1 KB records.
+        b[0x40] = 0xF6;
+        let boot = parse_boot(&b).unwrap();
+        assert_eq!((boot.bytes_per_sector, boot.record_size), (4096, 1024));
+        // Every offset is computed from these fields, so none of them may be an odd value.
+        for (bps, spc, why) in [(1000u16, 8u8, "sector size"), (512, 3, "sectors per cluster"), (512, 0, "no clusters"), (0, 8, "zero sector")] {
+            let mut odd = a_boot_sector(bps, 1000);
+            odd[0x0D] = spc;
+            assert!(parse_boot(&odd).is_none(), "{why}: bps={bps} spc={spc}");
+        }
+        assert!(parse_boot(&a_boot_sector(512, 0)).is_none(), "an empty volume");
+        let mut odd = a_boot_sector(512, 1000);
+        odd[0x40] = 3; // 3 clusters per record: not a power of two
+        assert!(parse_boot(&odd).is_none());
+        // Too short to hold the fields, or all zeros: refused.
+        assert!(parse_boot(&[0u8; 0x47]).is_none());
+        assert!(parse_boot(&[0u8; BOOT_BYTES]).is_none());
+    }
+
+    #[test]
+    fn the_first_record_is_read_in_whole_sectors() {
+        // A volume only serves whole sectors, and the read must hold a whole record too.
+        let units = [read_unit(1024, 512), read_unit(4096, 512), read_unit(1024, 4096), read_unit(4096, 4096), read_unit(1024, 1024)];
+        assert_eq!(units, [1024, 4096, 4096, 4096, 1024]);
+        for (record, sector) in [(1024usize, 512usize), (1024, 4096), (4096, 512)] {
+            let unit = read_unit(record, sector);
+            assert!(unit.is_multiple_of(record) && unit.is_multiple_of(sector));
+        }
+        // A 1 KB record of a 4K-native volume, read inside its 4 KB sector: the rest of the sector is not its.
+        let mut sector = vec![0u8; read_unit(RS, 4096)];
+        sector[..RS].copy_from_slice(&file_rec(5, "notes.txt", 900, 1_700_000_000));
+        let rec = parse_record(&mut sector[..RS], RS, true).unwrap();
+        assert_eq!((rec.in_use, rec.name.as_deref(), rec.size), (true, Some("notes.txt"), Some(900)));
+    }
+
+    #[test]
+    fn the_sector_size_comes_from_the_record() {
+        assert_eq!(sector_size(1024, 3), Some(512), "1024-byte records: two 512-byte sectors");
+        assert_eq!(sector_size(4096, 9), Some(512), "4096-byte records on 512-byte sectors");
+        assert_eq!(sector_size(4096, 2), Some(4096), "4096-byte records on a 4K-native drive");
+        // Anything else is not a geometry NTFS writes.
+        assert_eq!(sector_size(1024, 2), None, "1024-byte sectors");
+        assert_eq!(sector_size(1024, 1), None, "no sector to protect");
+        assert_eq!(sector_size(1024, 0), None);
+        assert_eq!(sector_size(1024, 5), None, "256-byte sectors");
+        assert_eq!(sector_size(4096, 3), None, "2048-byte sectors");
+    }
+
+    #[test]
+    fn records_written_for_4k_sectors_are_parsed() {
+        // A 4096-byte record made of one 4096-byte sector: one fix-up pair protects its last two bytes.
+        let mut r = vec![0u8; 4096];
+        r[0..4].copy_from_slice(b"FILE");
+        r[4..6].copy_from_slice(&0x30u16.to_le_bytes()); // update sequence at 0x30
+        r[6..8].copy_from_slice(&2u16.to_le_bytes()); // USA count: one sector plus the check value
+        r[0x2C..0x30].copy_from_slice(&0u32.to_le_bytes()); // record number 0
+        r[0x14..0x16].copy_from_slice(&0x34u16.to_le_bytes()); // first attribute, after the USA
+        r[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+        let name = file_name(5, "on a 4K drive.txt", 1);
+        r[0x30 + 4..0x30 + 4 + name.len()].copy_from_slice(&name);
+        r[0x30 + 4 + name.len()..0x30 + 8 + name.len()].copy_from_slice(&ATTR_END.to_le_bytes());
+        r[0x18..0x1C].copy_from_slice(&((0x30 + 8 + name.len()) as u32).to_le_bytes());
+        let (check, saved) = ([0x78u8, 0x56], [r[4094], r[4095]]);
+        r[0x30..0x32].copy_from_slice(&check);
+        r[0x32..0x34].copy_from_slice(&saved);
+        r[4094..4096].copy_from_slice(&check);
+        let rec = parse_record(&mut r, 4096, false).unwrap();
+        assert_eq!(rec.name.as_deref(), Some("on a 4K drive.txt"));
+        let mut torn = r.clone();
+        torn[4094] ^= 0xFF;
+        assert!(parse_record(&mut torn, 4096, false).is_none(), "torn sector");
+    }
+
+    #[test]
+    fn the_mft_size_must_agree_with_its_extents_and_fit_the_volume() {
+        // 1 GiB of MFT on a volume with room for it: a million records of 1024 bytes.
+        assert_eq!(mft_records(1 << 30, 1 << 30, 1024, 100 << 30), Ok(1 << 20));
+        // Extents are never shorter than the data they hold: a size beyond them is a corrupt value.
+        assert_eq!(mft_records(500 << 30, 4 << 30, 1024, 900 << 30), Err("$MFT size disagrees with its extents".into()));
+        // Nothing on the volume can be larger than the volume.
+        assert_eq!(mft_records(4 << 30, 4 << 30, 1024, 1 << 30), Err("$MFT is larger than its volume".into()));
+        assert_eq!(mft_records(0, 1 << 30, 1024, 1 << 30), Err("$MFT size disagrees with its extents".into()));
+        assert_eq!(mft_records(1 << 30, u64::MAX, 1024, u64::MAX), Ok(1 << 20), "extents as large as numbers go still fit an endless volume");
+    }
+
+    #[test]
+    fn extent_lengths_are_added_without_wrapping() {
+        let run = |len| Run { lcn: Some(1), len };
+        assert_eq!(run_bytes(&[run(2), run(3)], 4096), Some(5 * 4096));
+        assert_eq!(run_bytes(&[run(u64::MAX), run(4096)], 4096), None);
+        assert_eq!(run_bytes(&[], 4096), Some(0));
+    }
+
+    #[test]
+    fn sizes_of_a_corrupt_volume_are_clamped_not_wrapped() {
+        let mut recs: Vec<Option<Record>> = vec![None; 40];
+        recs[5] = parsed(dir_rec(5, "."));
+        let huge = (1u64 << 63) + 5; // two of them do not fit in a total
+        recs[24] = parsed(file_rec(5, "a", huge, 0));
+        recs[25] = parsed(file_rec(5, "b", huge, 0));
+        let t = build_tree(recs, "F:\\");
+        assert_eq!(t.root().unwrap().size, u64::MAX, "the folder total saturates instead of wrapping to a small number");
     }
 
     #[test]
@@ -818,11 +1022,122 @@ mod tests {
     fn fallback_when_not_usable() {
         let p = Progress::default();
         let c = AtomicBool::new(false);
-        let err = try_fast_scan(Path::new("C:\\Users"), &p, &c, &[]).err().unwrap();
-        assert!(err.contains("whole drive") || err.contains("only available"));
-        if !is_elevated() {
-            let err = try_fast_scan(Path::new("C:\\"), &p, &c, &[]).err().unwrap();
-            assert!(err.contains("administrator") || err.contains("only available"));
+        let err = |root: &str| try_fast_scan(Path::new(root), &p, &c, &[]).err().unwrap();
+        if cfg!(windows) {
+            assert_eq!(err("C:\\Users"), FastScanError::NeedsDrive);
+            if !is_elevated() {
+                assert_eq!(err("C:\\"), FastScanError::NeedsAdmin);
+            }
+        } else {
+            assert_eq!(err("C:\\"), FastScanError::OnlyWindows);
+        }
+    }
+
+    /// Deterministic random numbers (splitmix64): the same mutations at every run, so a failure is
+    /// reproducible from its seed.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// The contract of every parser here, on volumes no one has ever written: malformed bytes may be
+    /// refused (`None`, fewer runs, an empty tree) but must never panic, hang or read out of bounds.
+    #[test]
+    fn mutated_records_never_panic_or_hang() {
+        let mut rng = Rng(0x5EED_1234);
+        let seeds = [file_rec(5, "report.pdf", 5000, 1_700_000_000), dir_rec(5, "some folder"), record(3, 0, vec![std_info(1, 0x10), file_name(5, "x", 1), file_name(6, "y", 1)])];
+        let mut parsed_ok = 0;
+        for _ in 0..40_000 {
+            let mut bytes = seeds[rng.below(seeds.len())].clone();
+            // One of: flip a bit, set a byte, zero a range, cut the end, or fill with random bytes.
+            match rng.below(5) {
+                0 => {
+                    let i = rng.below(bytes.len());
+                    bytes[i] ^= 1 << rng.below(8);
+                }
+                1 => {
+                    let i = rng.below(bytes.len());
+                    bytes[i] = rng.next() as u8;
+                }
+                2 => {
+                    let (a, n) = (rng.below(bytes.len()), rng.below(64));
+                    let end = (a + n).min(bytes.len());
+                    bytes[a..end].fill(0);
+                }
+                3 => bytes.truncate(rng.below(bytes.len())),
+                _ => bytes.iter_mut().for_each(|b| *b = rng.next() as u8),
+            }
+            let len = bytes.len();
+            let want_runs = rng.below(2) == 0;
+            if let Some(r) = parse_record(&mut bytes, RS, want_runs) {
+                parsed_ok += 1;
+                assert!(r.name.as_ref().is_none_or(|n| n.len() <= 255 * 4), "a name is at most 255 UTF-16 units");
+                assert!(r.links.len() <= 255 && r.runs.len() <= RS, "nothing is longer than the record it came from");
+            }
+            assert_eq!(bytes.len(), len, "the parser does not resize its input");
+        }
+        assert!(parsed_ok > 1_000, "most single-byte changes are still readable records ({parsed_ok})");
+    }
+
+    #[test]
+    fn random_boot_sectors_only_yield_real_geometries() {
+        let mut rng = Rng(0xB007_5EED);
+        let mut accepted = 0;
+        for _ in 0..60_000 {
+            let mut b = a_boot_sector(512, 61_440_000);
+            match rng.below(4) {
+                0 => b[rng.below(0x48)] ^= 1 << rng.below(8),
+                1 => b[..0x48].iter_mut().for_each(|x| *x = rng.next() as u8),
+                2 => b[0x0D] = rng.next() as u8,
+                _ => b[0x40] = rng.next() as u8,
+            }
+            if let Some(boot) = parse_boot(&b) {
+                accepted += 1;
+                assert!(boot.bytes_per_cluster.is_power_of_two() && (512..=4096 * 128).contains(&boot.bytes_per_cluster));
+                assert!(boot.record_size.is_power_of_two() && boot.record_size.is_multiple_of(512) && (512..=64 * 1024).contains(&boot.record_size));
+                assert!(boot.total_sectors > 0);
+            }
+        }
+        assert!(accepted > 10, "unmutated fields keep being accepted ({accepted})");
+    }
+
+    #[test]
+    fn random_run_lists_and_trees_never_panic_or_hang() {
+        let mut rng = Rng(0xCA11_AB1E);
+        for _ in 0..40_000 {
+            let len = rng.below(64);
+            let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            let runs = parse_runs(&bytes);
+            assert!(runs.len() <= len, "a run needs at least one byte");
+        }
+        // Trees out of mutated records: the walk must end, and every parent must come before its
+        // children (the totals are summed in that order).
+        let base = [file_rec(5, "a", 10, 1), file_rec(24, "b", 20, 2), dir_rec(5, "d"), dir_rec(24, "e")];
+        for _ in 0..3_000 {
+            let mut recs: Vec<Option<Record>> = vec![None; 64];
+            recs[5] = parsed(dir_rec(5, "."));
+            for r in recs.iter_mut().skip(6) {
+                let mut bytes = base[rng.below(base.len())].clone();
+                // Mostly the header: parent, base and flags.
+                let i = if rng.below(3) == 0 { rng.below(0x30) } else { rng.below(bytes.len()) };
+                bytes[i] = rng.next() as u8;
+                *r = parse_record(&mut bytes, RS, false);
+            }
+            let t = build_tree(recs, "G:\\");
+            assert!(t.nodes.len() <= 1 + 64 * 256, "a record gives at most one node per name it has");
+            assert!(t.nodes.iter().enumerate().skip(1).all(|(i, n)| (n.parent as usize) < i), "parents precede children");
+            assert!(t.nodes.iter().all(|n| n.child_start as usize + n.child_len as usize <= t.kids.len()), "child ranges stay inside the list");
         }
     }
 }

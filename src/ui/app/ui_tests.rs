@@ -280,6 +280,22 @@ fn clipped_texts(output: &egui::FullOutput) -> Vec<String> {
     out
 }
 
+/// Every text drawn in the frame, each as it was laid out (a wrapped sentence keeps its line breaks).
+fn drawn_texts(output: &egui::FullOutput) -> Vec<String> {
+    fn walk(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
 /// Run a few frames of a fresh app in `language` at `size` and return the last frame's output.
 fn frames(language: &str, size: egui::Vec2, setup: impl FnOnce(&mut App)) -> egui::FullOutput {
     let ctx = egui::Context::default();
@@ -884,4 +900,124 @@ fn a_cleanup_item_can_be_ignored_and_shown_again() {
     h.run_steps(4);
     assert!(h.state().settings.cleanup_ignored.is_empty());
     assert!(h.query_by_label("Rust build output").is_some(), "restored folder shows up again");
+}
+
+#[test]
+fn a_dead_scan_worker_is_reported_and_what_was_found_is_kept() {
+    let _g = lock();
+    let fx = fixture();
+    let mut h = harness(&fx.root);
+    // A scan in progress whose worker dies: its last message says so, and nothing else ever comes.
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let _ = tx.send(ScanMsg::Notice(Notice::WorkerFailed("simulated crash".into())));
+    drop(tx);
+    // The last snapshot of a scan in progress, its root still marked as being worked on.
+    h.state_mut().loaded.as_mut().unwrap().tree.nodes[0].scanning = true;
+    let before = h.state().loaded.as_ref().unwrap().tree.nodes.len();
+    h.state_mut().handle = Some(ScanHandle { progress: Arc::new(Default::default()), cancel: Arc::new(AtomicBool::new(false)), rx });
+    h.run_steps(3);
+    {
+        let app = h.state();
+        assert!(app.handle.is_none(), "the wait for the scan ended");
+        assert_eq!(app.status, "Scan stopped");
+        let note = app.scan_note.as_deref().unwrap_or_default();
+        assert!(note.contains("internal error") && note.contains("simulated crash"), "{note}");
+        let tree = &app.loaded.as_ref().unwrap().tree;
+        assert!(tree.nodes.iter().all(|n| !n.scanning), "no folder is left marked as still scanning");
+        assert_eq!(tree.nodes.len(), before, "the tree found until then is still there");
+    }
+    // A new scan works.
+    h.state_mut().path_text = fx.root.to_string_lossy().into_owned();
+    h.state_mut().start_scan();
+    for _ in 0..600 {
+        h.step();
+        if h.state().handle.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(h.state().handle.is_none());
+    assert_eq!(h.state().status, "Scan complete");
+}
+
+#[test]
+fn a_scan_note_is_written_in_full_above_the_tree_until_it_is_dismissed() {
+    let _g = lock();
+    // The status line only keeps the beginning of a long sentence: at the default window width the
+    // reason of a refused fast scan must still be read in full, on the start page and above a tree.
+    let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let fx = fixture();
+    for lang in ["en", "fr"] {
+        crate::i18n::set_language(lang);
+        let text = notice_text(&Notice::FastScan(FastScanError::Volume("not an NTFS volume".into())));
+        let size = egui::vec2(1200.0, 900.0);
+        let start_page = frames(lang, size, |a| a.scan_note = Some(text.clone()));
+        let above_tree = frames_after_scan(&fx.root, lang, size, |a| a.scan_note = Some(text.clone()));
+        for out in [start_page, above_tree] {
+            let drawn = drawn_texts(&out).concat();
+            assert!(squeeze(&drawn).contains(&squeeze(&text)), "[{lang}] the note is cut short: {drawn:?}");
+        }
+    }
+    crate::i18n::set_language("en");
+    // Dismiss closes it, and a new scan starts without it.
+    let mut h = harness(&fx.root);
+    h.state_mut().scan_note = Some("refused".into());
+    h.run_steps(2);
+    let p = center_of(&h, "Dismiss");
+    click_at(&mut h, p, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.state().scan_note.is_none(), "Dismiss closes the note");
+    h.state_mut().scan_note = Some("refused".into());
+    h.state_mut().start_scan();
+    assert!(h.state().scan_note.is_none(), "a new scan clears the note");
+}
+
+#[test]
+fn scan_notices_are_worded_in_the_language_of_the_interface() {
+    let _g = lock();
+    crate::i18n::set_language("fr");
+    assert_eq!(notice_text(&Notice::FastScan(FastScanError::NeedsAdmin)), "L'analyse NTFS rapide demande les droits administrateur ; l'analyse normale est utilisée");
+    assert_eq!(notice_text(&Notice::FastScan(FastScanError::Volume("not an NTFS volume".into()))), "Échec de l'analyse NTFS rapide (not an NTFS volume). L'analyse normale est utilisée.");
+    assert!(notice_text(&Notice::WorkerFailed("boom".into())).contains("erreur interne"));
+    crate::i18n::set_language("en");
+    assert_eq!(notice_text(&Notice::FastScan(FastScanError::NeedsDrive)), "Fast NTFS scan needs a whole drive (C:, D:...); using the regular scan");
+    assert_eq!(notice_text(&Notice::FastScan(FastScanError::Volume("torn".into()))), "Fast NTFS scan failed (torn). Using the regular scan.");
+}
+
+#[test]
+fn the_selection_count_agrees_in_number() {
+    let _g = lock();
+    crate::i18n::set_language("fr");
+    assert_eq!(items_selected(1), "élément sélectionné");
+    assert_eq!(items_selected(3), "éléments sélectionnés");
+    crate::i18n::set_language("en");
+    assert_eq!(items_selected(1), "item selected");
+    assert_eq!(items_selected(3), "items selected");
+}
+
+#[test]
+fn a_dead_drive_query_is_asked_again_and_the_drives_show_up() {
+    let _g = lock();
+    let mut h = start_harness(false);
+    // The worker of a drive query is gone: its receiver answers "disconnected".
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<(String, scan::DiskInfo)>>();
+    drop(tx);
+    h.state_mut().drive_rx = Some(rx);
+    h.state_mut().drive_infos.clear();
+    h.state_mut().drives.clear();
+    h.state_mut().drive_checked = None;
+    h.run_steps(1);
+    assert!(h.state().drive_rx.is_some(), "the drives are asked for again right away");
+    for _ in 0..300 {
+        if h.state().drive_rx.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    assert!(h.state().drive_rx.is_none(), "the new query answered");
+    if cfg!(windows) {
+        assert!(h.state().drive_infos.iter().any(|(d, _)| d == "C:\\"), "{:?}", h.state().drive_infos);
+    }
+    assert_eq!(h.state().drives.len(), h.state().drive_infos.len(), "the Drive menu lists the drives of the cards");
 }

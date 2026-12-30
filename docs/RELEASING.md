@@ -1,23 +1,41 @@
 # Releasing Strata
 
-Nothing here runs by itself except on a version tag, and a tag only creates a **draft** release.
+Nothing runs on GitHub: there is no CI and no workflow on a tag (billing). The release files are built on
+the maintainer's machine by `tools/release.ps1` and published by hand.
 
 ## 1. Check a build without releasing anything
 
-Actions > Release > *Run workflow* on `main`. It runs the tests, builds `strata.exe` on a GitHub runner
-(static C runtime, build paths remapped), checks the binary for build-machine paths, builds the per-user MSI,
-installs it on the runner, runs it, uninstalls it, and keeps `strata-<ref>-windows-x64.zip`, the `.msi` and
-their `.sha256` files as a workflow artifact. No release is created.
+```powershell
+pwsh tools/check.ps1                     # clippy with warnings as errors, then the tests
+pwsh tools/release.ps1 -Tag dev-<commit> # the release files of the current commit, in dist\
+```
+
+`tools/release.ps1` runs the tests, then:
+
+1. builds `strata.exe` with the static C runtime and Control Flow Guard, and with the folders of the
+   machine (`C:\Users\<name>\.cargo`, `.rustup`, the repository) remapped to neutral names;
+2. searches the binary for a user folder and for the Visual C++ runtime, and stops if it finds either;
+3. builds the per-user MSI with WiX 5 (`dotnet tool install --global wix --version 5.0.2`);
+4. packs `strata-<tag>-windows-x64.zip` (the program, README, LICENSE and a portable-mode marker to
+   rename) and writes a `.sha256` file for the zip and for the MSI.
+
+Try the MSI on a clean Windows before publishing it: copy it (and `tools\test_msi.ps1`) into a Windows
+Sandbox and run `pwsh tools/test_msi.ps1 -Msi <file>.msi`. It installs per user, runs the program from
+the installed copy, uninstalls it and checks that nothing is left.
 
 ## 2. Release
 
 1. Bump `version` in `Cargo.toml` (the MSI takes its version from it), merge.
-2. Update `RELEASE_NOTES.md` at the repository root (features, known limits, measurements); without it
-   the notes are generated from the merged pull requests. A test checks that its title names the version of
-   `Cargo.toml`, so notes from an earlier release are never published by mistake.
-3. Push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The workflow creates a **draft** release with the zip,
-   the MSI and their SHA-256 files.
-4. Download the files from the draft, try them (Windows Sandbox is handy), then press *Publish release*.
+2. Update `RELEASE_NOTES.md` at the repository root (features, known limits, measurements). A test checks
+   that its title names the version of `Cargo.toml`, so notes from an earlier release are never published
+   by mistake.
+3. Push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+4. Build: `pwsh tools/release.ps1` (the tag must be `v<version>`), try the files.
+5. Create the release as a draft with the four files, check it on GitHub, then press *Publish release*:
+
+   ```powershell
+   gh release create v0.1.0 dist\strata-v0.1.0-windows-x64.zip dist\strata-v0.1.0-windows-x64.zip.sha256 dist\strata-v0.1.0-windows-x64.msi dist\strata-v0.1.0-windows-x64.msi.sha256 --verify-tag --draft --title "Strata v0.1.0" --notes-file RELEASE_NOTES.md
+   ```
 
 ## 3. winget (optional, public)
 

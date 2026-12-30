@@ -254,8 +254,8 @@ pub fn run(args: &[String]) {
                 }
                 r
             }
-            Err(msg) => {
-                eprintln!("  {msg}\n");
+            Err(e) => {
+                eprintln!("  {}\n", fast_scan_text(&e));
                 scan_simple(&abs)
             }
         }
@@ -323,12 +323,32 @@ pub fn run(args: &[String]) {
     }
 }
 
+/// Why the fast scan was not used, as the command line says it (the interface words it itself).
+pub fn fast_scan_text(e: &crate::scan::mft::FastScanError) -> String {
+    use crate::scan::mft::FastScanError;
+    match e {
+        FastScanError::OnlyWindows => "Fast NTFS scan is only available on Windows; using the regular scan".to_string(),
+        FastScanError::NeedsDrive => "Fast NTFS scan needs a whole drive (for example C:\\); using the regular scan".to_string(),
+        FastScanError::NeedsAdmin => "Fast NTFS scan needs administrator rights; using the regular scan".to_string(),
+        FastScanError::Volume(what) => format!("Fast NTFS scan failed ({what}); using the regular scan"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_refused_fast_scan_says_why_and_what_happens_next() {
+        use crate::scan::mft::FastScanError::*;
+        for (e, word) in [(OnlyWindows, "Windows"), (NeedsDrive, "whole drive"), (NeedsAdmin, "administrator"), (Volume("not an NTFS volume".into()), "not an NTFS volume")] {
+            let text = fast_scan_text(&e);
+            assert!(text.contains(word) && text.ends_with("using the regular scan"), "{text}");
+        }
     }
 
     #[test]

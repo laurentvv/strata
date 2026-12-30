@@ -28,11 +28,21 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 winres = "0.1"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Threading", "Win32_System_IO", "Win32_System_Ioctl", "Win32_Globalization", "Win32_System_Console", "Win32_System_Registry", "Win32_UI_Shell", "Win32_Networking_WinHttp", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Wdk_System_SystemServices"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Threading", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader", "Win32_Globalization", "Win32_System_Console", "Win32_System_Registry", "Win32_UI_Shell", "Win32_Networking_WinHttp", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Wdk_System_SystemServices"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
 egui_kittest = "0.36"
+
+# The shipped build: the whole program optimised as one unit and without symbols (smaller), with the
+# arithmetic checks of the debug builds kept, so a sum that overflows on sizes read from a volume stops
+# the program instead of producing a wrong number. Panics still unwind (no `panic = "abort"`): the
+# window creation catches them to try the next way of drawing.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+overflow-checks = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

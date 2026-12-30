@@ -38,6 +38,28 @@ pub fn is_protected(path: &Path) -> bool {
         .any(|v| norm_key(&normalize_lexical(Path::new(&v))) == target)
 }
 
+/// Why Strata did not delete something. `Protected` is worded by the interface in the language of the
+/// user; everything else is a technical detail (Windows' own message, a shell code) and stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrashError {
+    /// A folder the machine cannot do without (see `is_protected`).
+    Protected,
+    Detail(String),
+}
+
+impl std::fmt::Display for TrashError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TrashError::Protected => f.write_str("protected folder"),
+            TrashError::Detail(d) => f.write_str(d),
+        }
+    }
+}
+
+fn detail(e: std::io::Error) -> TrashError {
+    TrashError::Detail(e.to_string())
+}
+
 #[cfg(windows)]
 fn is_dir_link(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -54,11 +76,11 @@ fn is_dir_link(_meta: &std::fs::Metadata) -> bool {
 
 /// Delete a file or a folder with everything in it, without the Recycle Bin. Links are removed
 /// themselves, never followed.
-pub fn delete_permanently(path: &Path) -> Result<(), String> {
+pub fn delete_permanently(path: &Path) -> Result<(), TrashError> {
     if is_protected(path) {
-        return Err("protected folder".into());
+        return Err(TrashError::Protected);
     }
-    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let meta = std::fs::symlink_metadata(path).map_err(detail)?;
     let res = if is_dir_link(&meta) {
         std::fs::remove_dir(path)
     } else if meta.is_dir() {
@@ -66,13 +88,13 @@ pub fn delete_permanently(path: &Path) -> Result<(), String> {
     } else {
         std::fs::remove_file(path)
     };
-    res.map_err(|e| e.to_string())
+    res.map_err(detail)
 }
 
 #[cfg(windows)]
-pub fn recycle(path: &std::path::Path) -> Result<(), String> {
+pub fn recycle(path: &std::path::Path) -> Result<(), TrashError> {
     if is_protected(path) {
-        return Err("protected folder".into());
+        return Err(TrashError::Protected);
     }
     use std::borrow::Cow;
     use std::ffi::{OsStr, OsString};
@@ -94,20 +116,20 @@ pub fn recycle(path: &std::path::Path) -> Result<(), String> {
     // SAFETY: `op` is fully initialised and `pFrom` points to a valid double-NUL terminated list.
     let rc = unsafe { SHFileOperationW(&mut op) };
     if rc != 0 {
-        return Err(format!("code 0x{rc:X}"));
+        return Err(TrashError::Detail(format!("code 0x{rc:X}")));
     }
     if op.fAnyOperationsAborted != 0 {
-        return Err("aborted".into());
+        return Err(TrashError::Detail("aborted".into()));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub fn recycle(path: &std::path::Path) -> Result<(), String> {
+pub fn recycle(path: &std::path::Path) -> Result<(), TrashError> {
     if is_protected(path) {
-        return Err("protected folder".into());
+        return Err(TrashError::Protected);
     }
-    Err("Recycle Bin is only supported on Windows".into())
+    Err(TrashError::Detail("Recycle Bin is only supported on Windows".into()))
 }
 
 /// (bytes, items) held by the Recycle Bin of every drive; `None` when Windows cannot say.
@@ -193,7 +215,8 @@ mod permanent_tests {
     fn protected_folders_are_refused() {
         let root = if cfg!(windows) { Path::new("C:\\") } else { Path::new("/") };
         assert!(is_protected(root));
-        assert!(delete_permanently(root).is_err());
+        assert_eq!(delete_permanently(root), Err(TrashError::Protected));
+        assert_eq!(recycle(root), Err(TrashError::Protected), "refused before anything is asked of the system");
         let home = if cfg!(windows) { std::env::var_os("USERPROFILE") } else { std::env::var_os("HOME") };
         if let Some(h) = home {
             let h = std::path::PathBuf::from(h);

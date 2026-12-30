@@ -117,6 +117,27 @@ pub fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
     payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "(no message)".to_string())
 }
 
+/// Runs `work` so that a panic inside it comes back as its message instead of unwinding into the
+/// thread: a worker that dies leaves whoever waits for it waiting (the panic hook has already
+/// written the crash log).
+pub fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|p| payload_text(&*p))
+}
+
+/// From here on Windows loads the libraries Strata asks for (the graphics drivers, the shell) from the
+/// system folders and the folder of the program only: not from the current directory nor from the PATH,
+/// where a copy of the program run from a shared folder or a USB stick could be handed a trojan
+/// namesake of a system library (CWE-427). First thing at start-up, before anything loads a library.
+#[cfg(windows)]
+pub fn restrict_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    // SAFETY: a process-wide setting with no out pointers; it cannot be undone, which is the point.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
+#[cfg(not(windows))]
+pub fn restrict_dll_search() {}
+
 /// A line in the crash log that is not a crash (a fallback that worked, say), to help with bug reports.
 pub fn log_note(text: &str) {
     if let Some(p) = log_path() {
@@ -242,6 +263,47 @@ mod tests {
         }
         assert!(!r.contains("Users"));
         assert_eq!(std::fs::read_to_string(&log).unwrap(), r, "the same text goes to the log");
+    }
+
+    #[test]
+    fn a_panicking_worker_gives_its_panic_back_instead_of_dying() {
+        assert_eq!(guarded(|| 42), Ok(42));
+        assert_eq!(guarded(|| panic!("boom in a worker")), Err("boom in a worker".to_string()));
+        assert_eq!(guarded(|| panic!("{}", "a formatted one")), Err("a formatted one".to_string()));
+        assert_eq!(guarded(|| std::panic::panic_any(7)), Err("(no message)".to_string()));
+    }
+
+    /// The restriction is judged by what it does: a library that only the PATH points at loads before
+    /// it and not after it, while the libraries of Windows keep loading.
+    #[cfg(windows)]
+    #[test]
+    fn libraries_are_not_taken_from_the_path_once_the_search_is_restricted() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+        let wide = |s: &str| -> Vec<u16> { std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect() };
+        let load = |name: &str| {
+            // SAFETY: a plain library load with a NUL-terminated name; the handle is closed below.
+            let h = unsafe { LoadLibraryW(wide(name).as_ptr()) };
+            if h.is_null() { None } else { Some(h) }
+        };
+        // A library of the system, copied under a name of its own into a folder only the PATH knows.
+        let d = tempfile::tempdir().unwrap();
+        let name = format!("strata_dll_probe_{}.dll", std::process::id());
+        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32").join("version.dll");
+        std::fs::copy(&system, d.path().join(&name)).unwrap();
+        let mut path = vec![d.path().to_path_buf()];
+        path.extend(std::env::split_paths(std::env::var_os("PATH").as_deref().unwrap_or_default()));
+        std::env::set_var("PATH", std::env::join_paths(path).unwrap());
+        let before = load(&name);
+        if let Some(h) = before {
+            // SAFETY: the handle came from `LoadLibraryW` above.
+            unsafe { FreeLibrary(h) };
+        }
+        assert!(before.is_some(), "the probe library is found through the PATH before the restriction");
+        restrict_dll_search();
+        assert!(load(&name).is_none(), "after it the PATH is not searched any more");
+        assert!(load("version.dll").is_some(), "the libraries of Windows still load");
     }
 
     #[test]

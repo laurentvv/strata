@@ -24,7 +24,7 @@ use crate::export;
 use crate::fmt;
 use crate::i18n::{self, tr};
 use crate::scan::model::DirectFiles;
-use crate::scan::{self, access_denied_count, format_bytes, format_time, model::normalize_root, NodeId, ScanHandle, ScanMsg, Tree, NONE};
+use crate::scan::{self, access_denied_count, format_bytes, format_time, model::normalize_root, mft::FastScanError, NodeId, Notice, ScanHandle, ScanMsg, Tree, NONE};
 use crate::settings::{self, SizeMode, Settings, SortKey as SortCol, Theme, Units, ViewKind, WindowGeom};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -188,6 +188,25 @@ fn admin_hint(warn: bool, denied: usize, drive_used: Option<u64>, found: u64) ->
     (denied > 0 || missing.is_some()).then_some(AdminHint { denied, missing })
 }
 
+/// What the banner above the tree says about a message of a scan, in the language of the interface
+/// (the scan threads speak English to the command line; the wording is decided here).
+pub(crate) fn notice_text(notice: &Notice) -> String {
+    match notice {
+        Notice::FastScan(e) => match e {
+            FastScanError::OnlyWindows => tr("Fast NTFS scan is only available on Windows; using the regular scan"),
+            FastScanError::NeedsDrive => tr("Fast NTFS scan needs a whole drive (C:, D:...); using the regular scan"),
+            FastScanError::NeedsAdmin => tr("Fast NTFS scan needs administrator rights; using the regular scan"),
+            FastScanError::Volume(what) => format!("{} ({what}). {}", tr("Fast NTFS scan failed"), tr("Using the regular scan.")),
+        },
+        Notice::WorkerFailed(detail) => format!("{} ({detail})", tr("The scan stopped on an internal error; scan again with F5")),
+    }
+}
+
+/// "1 item selected", "3 items selected": the count of a selection, in the language of the interface.
+pub(crate) fn items_selected(count: usize) -> String {
+    tr(if count == 1 { "item selected" } else { "items selected" })
+}
+
 /// Columns of the tree table, left to right: the Options flags and the hidden set combined.
 /// Relaunch elevated only when asked for, on Windows, outside screenshot mode and not already elevated
 /// (so the elevated copy never restarts itself again).
@@ -337,7 +356,8 @@ struct FilterInputs {
 }
 
 struct DupRun {
-    rx: crossbeam_channel::Receiver<Option<Vec<DupGroup>>>,
+    /// `Ok(None)` when the search was cancelled; `Err` when its worker panicked.
+    rx: crossbeam_channel::Receiver<Result<Option<Vec<DupGroup>>, String>>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicU64>,
     total: usize,
@@ -355,6 +375,9 @@ pub struct App {
     show_filters: bool,
     fast_ntfs: bool,
     notice: String,
+    /// Why the last scan did not go as asked (fast NTFS scan refused, scan or duplicate search
+    /// stopped): a sentence too long for the status line, shown in full above the tree.
+    scan_note: Option<String>,
     view_root: NodeId,
     types_cache: Option<Vec<TypeStat>>,
     largest_cache: Option<Vec<views::RankedRow>>,
@@ -378,6 +401,8 @@ pub struct App {
     /// Common folders offered on the start page (looked up the first time it is drawn).
     quick_folders: Option<Vec<(&'static str, PathBuf)>>,
     drive_rx: Option<std::sync::mpsc::Receiver<Vec<(String, scan::DiskInfo)>>>,
+    /// When the drives were last asked for (`None`: never).
+    drive_checked: Option<Instant>,
     handle: Option<ScanHandle>,
     /// A live snapshot of the running scan has been shown (ids are then remapped by path).
     partial_seen: bool,
@@ -583,16 +608,9 @@ fn visuals_for(dark: bool) -> egui::Visuals {
     super::theme::visuals(dark)
 }
 
-fn list_drives() -> Vec<String> {
-    if cfg!(windows) {
-        ('A'..='Z')
-            .map(|c| format!("{c}:\\"))
-            .filter(|d| std::path::Path::new(d).exists())
-            .collect()
-    } else {
-        vec!["/".to_string()]
-    }
-}
+/// How often the start page asks again what the drives hold (a plugged or unplugged drive, free space
+/// that changed).
+const DRIVE_REFRESH: Duration = Duration::from_secs(2);
 
 pub fn run(opts: RunOptions) -> eframe::Result<()> {
     let shot_mode = opts.screenshot.is_some();
@@ -698,17 +716,7 @@ fn app_creator(st: Settings, opts: RunOptions, started: Arc<AtomicBool>) -> efra
 
 impl App {
     fn new(ctx: &egui::Context, st: Settings, opts: &RunOptions) -> Self {
-        let drives = list_drives();
-        let drive_rx = {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let list = drives.clone();
-            std::thread::spawn(move || {
-                // Slow or disconnected volumes must not freeze the UI: this runs off-thread.
-                let _ = tx.send(list.into_iter().filter_map(|d| scan::disk_info(std::path::Path::new(&d)).map(|i| (d, i))).collect());
-            });
-            Some(rx)
-        };
-        let first = drives.first().cloned().unwrap_or_default();
+        let first = scan::drive_letters().first().cloned().unwrap_or_default();
         let settings_path = if opts.screenshot.is_some() { None } else { settings::default_path() };
         let shortcuts = spec::shortcuts();
         let mut st = st;
@@ -729,7 +737,7 @@ impl App {
         ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
         // The last view is restored, except one that has nothing to show while the scan of the next folder runs.
         let view = opts.view.unwrap_or(if st.view.needs_finished_scan() { ViewKind::Tree } else { st.view });
-        Self {
+        let mut app = Self {
             path_text: if st.last_path.is_empty() { first } else { st.last_path.clone() },
             view,
             fast_ntfs: st.fast_ntfs,
@@ -754,6 +762,7 @@ impl App {
             filter_set: None,
             show_filters: false,
             notice: String::new(),
+            scan_note: None,
             view_root: Tree::ROOT,
             types_cache: None,
             largest_cache: None,
@@ -769,10 +778,11 @@ impl App {
             dup_run: None,
             dup_result: None,
             dup_min: "64KB".into(),
-            drives,
+            drives: Vec::new(),
             drive_infos: Vec::new(),
             quick_folders: None,
-            drive_rx,
+            drive_rx: None,
+            drive_checked: None,
             handle: None,
             partial_seen: false,
             scan_started: Instant::now(),
@@ -830,7 +840,48 @@ impl App {
                 live: opts.live,
             }),
             shot_dialog: opts.dialog.clone(),
+        };
+        app.query_drives();
+        app
+    }
+
+    /// Ask for the space and file system of every drive on a worker thread (slow or disconnected
+    /// volumes must not freeze the interface). One query at a time.
+    fn query_drives(&mut self) {
+        if self.drive_rx.is_some() {
+            return;
         }
+        self.drive_checked = Some(Instant::now());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.drive_rx = Some(rx);
+        std::thread::spawn(move || {
+            let infos: Vec<(String, scan::DiskInfo)> = scan::drive_letters().into_iter().filter_map(|d| scan::disk_info(std::path::Path::new(&d)).map(|i| (d, i))).collect();
+            let _ = tx.send(infos);
+        });
+    }
+
+    /// The drives as they are: the answer of a query when it comes, then while the start page is shown
+    /// a new query every two seconds, never one on top of another (a slow network drive answers late).
+    fn poll_drives(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.drive_rx {
+            match rx.try_recv() {
+                Ok(infos) => {
+                    self.drives = infos.iter().map(|(d, _)| d.clone()).collect();
+                    self.drive_infos = infos;
+                    self.drive_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                // The worker is gone (its panic is in the crash log): asked for again below.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.drive_rx = None,
+            }
+        }
+        if self.drive_rx.is_some() {
+            return;
+        }
+        if self.drive_checked.is_none_or(|t| t.elapsed() >= DRIVE_REFRESH) {
+            self.query_drives();
+        }
+        ctx.request_repaint_after(DRIVE_REFRESH);
     }
 
     fn start_scan(&mut self) {
@@ -853,6 +904,7 @@ impl App {
             self.view = ViewKind::Tree;
         }
         self.notice.clear();
+        self.scan_note = None;
         self.excludes_changed = false;
         self.settings.last_path = root.to_string_lossy().into_owned();
         settings::push_recent(&mut self.settings.recent, &self.settings.last_path.clone(), 10);
@@ -901,12 +953,20 @@ impl App {
 
     fn poll_sub_scan(&mut self) {
         let mut done = None;
+        let mut failed = None;
         if let Some((_, h)) = &self.sub_scan {
             while let Ok(msg) = h.rx.try_recv() {
-                if let ScanMsg::Done(res) = msg {
-                    done = Some(*res);
+                match msg {
+                    ScanMsg::Done(res) => done = Some(*res),
+                    ScanMsg::Notice(Notice::WorkerFailed(detail)) => failed = Some(detail),
+                    ScanMsg::Notice(_) | ScanMsg::Partial(_) => {}
                 }
             }
+        }
+        if let Some(detail) = failed {
+            self.sub_scan = None;
+            self.scan_failed(&detail);
+            return;
         }
         let Some(res) = done else { return };
         let Some((names, _)) = self.sub_scan.take() else { return };
@@ -973,8 +1033,15 @@ impl App {
         let mut latest: Option<Tree> = None;
         while let Some(msg) = self.handle.as_ref().and_then(|h| h.rx.try_recv().ok()) {
             let res = match msg {
-                ScanMsg::Notice(m) => {
-                    self.notice = m;
+                ScanMsg::Notice(notice) => {
+                    if let Notice::WorkerFailed(detail) = notice {
+                        // Nothing else will come from this scan.
+                        self.handle = None;
+                        latest = None;
+                        self.scan_failed(&detail);
+                        break;
+                    }
+                    self.scan_note = Some(notice_text(&notice));
                     continue;
                 }
                 ScanMsg::Partial(t) => {
@@ -1015,6 +1082,18 @@ impl App {
             self.apply_partial(t);
         }
         self.patch_live_counters();
+    }
+
+    /// The scan worker is gone (its panic is in the crash log): stop waiting for it and keep what it
+    /// found until then, shown as it is.
+    fn scan_failed(&mut self, detail: &str) {
+        self.status = tr("Scan stopped");
+        self.scan_note = Some(notice_text(&Notice::WorkerFailed(detail.to_string())));
+        self.partial_seen = false;
+        if let Some(l) = &mut self.loaded {
+            l.tree.nodes.iter_mut().for_each(|n| n.scanning = false);
+        }
+        self.invalidate();
     }
 
     /// After a finished scan: compare with the newest stored snapshot of this root, then store the
@@ -1901,7 +1980,7 @@ impl App {
                             return;
                         }
                         if multi.len() > 1 && multi.contains(&id) {
-                            ui.label(RichText::new(format!("{} {}", multi.len(), tr("items selected"))).weak());
+                            ui.label(RichText::new(format!("{} {}", multi.len(), items_selected(multi.len()))).weak());
                             item(ui, "Copy paths", Action::MultiCopy);
                             item(ui, "Exclude", Action::MultiExclude);
                             item(ui, "Delete (Recycle Bin)", Action::MultiDelete);
@@ -2115,7 +2194,8 @@ impl App {
         let done = Arc::new(AtomicU64::new(0));
         let (c2, d2) = (cancel.clone(), done.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(duplicates::find_duplicates_in(cands, &c2, &d2));
+            // The view waits for this answer: a worker that panics must still give one.
+            let _ = tx.send(crate::diag::guarded(|| duplicates::find_duplicates_in(cands, &c2, &d2)));
         });
         self.dup_result = None;
         self.dup_run = Some(DupRun { rx, cancel, done, total });
@@ -2124,8 +2204,14 @@ impl App {
     fn poll_duplicates(&mut self) {
         if let Some(run) = &self.dup_run {
             if let Ok(res) = run.rx.try_recv() {
-                self.dup_result = res;
                 self.dup_run = None;
+                match res {
+                    Ok(groups) => self.dup_result = groups,
+                    Err(detail) => {
+                        self.dup_result = None;
+                        self.scan_note = Some(format!("{} ({detail})", tr("The duplicate search stopped on an internal error; start it again")));
+                    }
+                }
             }
         }
     }
@@ -2689,6 +2775,24 @@ impl App {
         self.list_event(&ctx, ev);
     }
 
+    /// Why the last scan did not go as asked. The status line only keeps the beginning of such a
+    /// sentence, so it is written in full here until the next scan or Dismiss.
+    fn scan_note_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(text) = self.scan_note.clone() else { return };
+        let mut dismiss = false;
+        egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(6.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(text).strong());
+                dismiss = ui.button(tr("Dismiss")).clicked();
+            });
+        });
+        ui.add_space(4.0);
+        if dismiss {
+            self.scan_note = None;
+        }
+    }
+
     /// After a scan without administrator rights: what may be missing and how to fix it.
     fn admin_banner(&mut self, ui: &mut egui::Ui) {
         let Some(hint) = self.admin_hint else { return };
@@ -2758,14 +2862,7 @@ impl App {
 
     /// Start page: one card per drive with its space usage (click to scan), common folders, then recent folders.
     fn start_page(&mut self, ui: &mut egui::Ui) {
-        if let Some(rx) = &self.drive_rx {
-            if let Ok(v) = rx.try_recv() {
-                self.drive_infos = v;
-                self.drive_rx = None;
-            } else {
-                ui.ctx().request_repaint_after(Duration::from_millis(100));
-            }
-        }
+        self.poll_drives(ui.ctx());
         ui.add_space(12.0);
         ui.label(RichText::new(tr("Pick a drive or type a path, then press Scan.")).heading());
         ui.add_space(10.0);
@@ -3029,8 +3126,8 @@ impl App {
                             ui.label(v);
                             ui.end_row();
                         };
-                        let kind = if n.is_link { "Link / junction" } else if n.is_dir { "Folder" } else { "File" };
-                        kv(&tr("Type"), tr(kind));
+                        let kind = if n.is_link { tr("Link / junction") } else if n.is_dir { tr("Folder") } else { tr("File") };
+                        kv(&tr("Type"), kind);
                         kv(&tr("Size"), format!("{} ({} bytes)", format_bytes(n.size), fmt::group_int(n.size)));
                         kv(&tr("Allocated"), format!("{} ({} bytes)", format_bytes(n.alloc), fmt::group_int(n.alloc)));
                         if n.is_dir {
@@ -3255,6 +3352,7 @@ impl App {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             self.update_banner(ui);
+            self.scan_note_banner(ui);
             self.admin_banner(ui);
             self.bin_banner(ui);
             self.central(ui);

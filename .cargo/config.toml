@@ -1,4 +1,6 @@
 # A self-contained Windows build: link the C runtime statically so strata.exe runs on a clean machine
-# without the Visual C++ Redistributable. (RUSTFLAGS in the environment replaces this setting.)
+# without the Visual C++ Redistributable, and check every indirect call (Control Flow Guard) so that a
+# corrupted pointer cannot jump just anywhere. (RUSTFLAGS in the environment replaces these settings:
+# tools/release.ps1 repeats them.)
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard"]

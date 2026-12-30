@@ -62,6 +62,8 @@ Usage: strata [PATH]                launch the GUI (PATH is scanned at startup)
        strata --simulate-no-gpu             developer flag: make OpenGL and DirectX fail to test the CPU software fallback";
 
 fn main() {
+    // Before anything asks Windows for a library (a graphics driver, the shell).
+    diag::restrict_dll_search();
     diag::install_panic_hook(diag::log_path());
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let simulate_failure = args.iter().any(|a| a == "--simulate-start-failure");
@@ -116,8 +118,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    /// The release workflow publishes RELEASE_NOTES.md as the text of a release: it must be about this version
-    /// and must not carry a user folder.
+    /// RELEASE_NOTES.md is the text of the release (`gh release create --notes-file`, see docs/RELEASING.md):
+    /// it must be about this version and must not carry a user folder.
     #[test]
     fn the_release_notes_are_about_the_current_version_and_hold_no_personal_path() {
         let notes = include_str!("../RELEASE_NOTES.md");

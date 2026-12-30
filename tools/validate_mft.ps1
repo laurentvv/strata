@@ -19,15 +19,18 @@ function Run-Scan([string[]]$extra) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $out = & $Exe --cli $root -d 0 @extra 2>&1 | Out-String
     $sw.Stop()
-    $m = [regex]::Match($out, 'Scanned:\s+(?<size>.+?) \((?<disk>.+?) on disk\) in (?<files>\d+) files across (?<dirs>\d+) directories; (?<err>\d+) errors')
+    # "on disk" may be followed by a note on hard links: "1.2 GB unique across 3400 hard links".
+    $m = [regex]::Match($out, 'Scanned:\s+(?<size>.+?) \((?<disk>.+?) on disk(?<note>[^)]*)\) in (?<files>\d+) files across (?<dirs>\d+) directories; (?<err>\d+) errors')
     [pscustomobject]@{
-        Mode    = if ($out -match 'NTFS Master File Table') { 'MFT' } else { 'walker' }
+        Mode    = if ($out -match 'Mode: NTFS Master File Table') { 'MFT' } else { 'walker' }
+        Parsed  = $m.Success
         Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
         Size    = $m.Groups['size'].Value
         OnDisk  = $m.Groups['disk'].Value
         Files   = [int64]$m.Groups['files'].Value
         Dirs    = [int64]$m.Groups['dirs'].Value
         Errors  = $m.Groups['err'].Value
+        Note    = $m.Groups['note'].Value
         Raw     = $out
     }
 }
@@ -35,6 +38,13 @@ function Run-Scan([string[]]$extra) {
 $walk = Run-Scan @()
 $fast = Run-Scan @('--fast')
 $walk, $fast | Format-Table Mode, Seconds, Size, OnDisk, Files, Dirs, Errors -AutoSize
+foreach ($r in $walk, $fast) {
+    if (-not $r.Parsed) {
+        Write-Warning "The result line of the $($r.Mode) scan was not recognised; last lines of its output:"
+        $r.Raw -split "`n" | Select-Object -Last 6 | ForEach-Object { "  $($_.Trim())" }
+    }
+    if ($r.Note) { "{0}: {1}" -f $r.Mode, $r.Note.TrimStart(',') }
+}
 if ($fast.Mode -ne 'MFT') {
     Write-Warning "The fast scan fell back to the walker:"
     $fast.Raw -split "`n" | Select-String -Pattern 'Fast NTFS' | ForEach-Object { $_.Line.Trim() }

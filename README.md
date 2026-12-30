@@ -10,7 +10,8 @@ live tree and a proportional map, find what can be cleaned, and keep a history t
 - **Live scan**: the tree and the map fill in while the drive is read (about 12 s for a 3.75 M-file
   drive on a fast SSD, 3 to 8 s for `C:\Windows` depending on the cache). Stop keeps what was found.
 - **Start page**: one card per drive with its free space, common folders (your user folder, Downloads, Desktop,
-  Documents, local app data, all users, temporary files) and the recent folders: one click starts a scan.
+  Documents, local app data, all users, temporary files) and the recent folders: one click starts a scan. A drive
+  plugged in or unplugged appears or leaves by itself.
 - **Proportional map** docked under (or beside) the tree, 5 nesting levels, individual files,
   free-space tile, follows the selection. Files are coloured by type (documents, images, video, audio,
   archives, code, executables; a block of mixed files is cut into proportional strips), with details
@@ -124,6 +125,7 @@ quicker, but that variant has not been tried.
 cargo run --release -- [PATH]            # GUI, PATH is scanned at startup
 cargo run --release -- --cli PATH -d 3   # headless tree
 cargo test                               # unit tests and windowless UI tests
+pwsh tools/check.ps1                     # clippy with warnings as errors, then the tests (there is no CI on GitHub)
 ```
 
 Developer flags: `--screenshot FILE.png [--view tree|treemap|chart|types|largest|oldest|duplicates|compare|cleanup|age|system] [--tab N] [--dialog options|about] [--lang fr] PATH`
@@ -141,19 +143,24 @@ shows the message of a window that cannot be created.
 | `src/ui/` | egui app: ribbon, tree table, map, views, theme, painter glyphs; `launch.rs` picks OpenGL, DirectX or `software.rs` |
 | `src/ui/app/` | deletion, Recycle Bin, dialogs, ribbon and the windowless UI tests |
 | `src/spec.rs` | commands and the keyboard shortcut table |
-| `src/i18n*.rs` | English source strings, French table, audited by a test |
+| `src/i18n*.rs` | English source strings, French table, audited by tests (every label has French, no dead entry, "vous") |
 | `src/shell*.rs`, `src/trash.rs` | Win32: open/terminal/properties, known folders, Recycle Bin, Explorer menu entry |
-| `src/diag.rs` | crash log, start-up error message, diagnostics |
+| `src/diag.rs` | crash log, start-up error message, diagnostics, workers that survive a panic |
+| `tests/audit.rs` | the rules of the repository checked as tests: no secret, no user folder, no GitHub Actions workflow, lock file |
 | `installer/`, `docs/RELEASING.md` | per-user MSI (WiX), winget manifest templates, how a release is made |
-| `tools/` | measurement and NTFS validation scripts, icon generator (own artwork) |
+| `tools/` | `check.ps1` and `release.ps1` (local checks and release files), measurement and NTFS validation scripts, icon generator (own artwork) |
 
 ## Status and limits
 
 - The NTFS fast scan ("Fast NTFS scan (admin)" in the ribbon, `--fast` on the command line) needs administrator
-  rights and a whole drive, is off by default and falls back to the normal walker with a message. Checked against
-  the normal scan on a real 252 GB volume (95,078 files): same sizes and folder count, every hard link listed
-  under its own name, 3 more files (in `System Volume Information`, which the normal scan may not read), and 1.2 s
-  instead of 79 s on a cold cache. Compare it on your own drives with `tools/validate_mft.ps1`.
+  rights and a whole drive, is off by default and falls back to the normal walker, with a banner above the tree
+  saying why. A volume whose
+  boot sector or `$MFT` does not add up (sizes that disagree with the drive, records that cannot be read) is refused
+  the same way instead of being read with a wrong geometry. Checked against the normal scan on real drives with
+  `tools/validate_mft.ps1`: a data drive (780 GB, 2,625,111 files) gives the same counts within 7 files in 8 s
+  instead of 21 s; the system drive (999 GB, 6,151,492 files, 2.2 million hard links) shows 17 GB more in the
+  folders the normal scan may not read and 0.04 % fewer files, in 10 s instead of 211 s on a cold cache (no faster
+  once the cache is warm). A 4K-native volume (4096-byte sectors, 1 KB records) is read like the others.
 - The DirectX and CPU software fallbacks were checked on a PC by forcing the software renderer (`--renderer software`),
   making OpenGL fail (`--simulate-no-opengl`), and making both OpenGL and DirectX fail (`--simulate-no-gpu`), and
   builds have run in a Hyper-V virtual machine. The DirectX fallback adds about 5 MB to the binary, while the pure

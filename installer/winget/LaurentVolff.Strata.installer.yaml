@@ -1,4 +1,4 @@
-# TEMPLATE of the winget installer manifest (per-user MSI built by the Release workflow).
+# TEMPLATE of the winget installer manifest (per-user MSI built by tools/release.ps1).
 PackageIdentifier: LaurentVolff.Strata
 PackageVersion: <VERSION>
 InstallerType: wix

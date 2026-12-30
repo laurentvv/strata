@@ -237,8 +237,8 @@ impl App {
                         self.big(ui, &mut out, Cmd::NewInstance, Icon::Files, "New window");
                         let resp = big_button(ui, Icon::Export, "Export", self.loaded.is_some() && !scanning, false);
                         egui::Popup::menu(&resp).show(|ui| {
-                            for (label, fmt) in [("CSV...", export::Format::Csv), ("HTML report...", export::Format::Html), ("JSON...", export::Format::Json)] {
-                                if ui.button(tr(label)).clicked() {
+                            for (label, fmt) in [(tr("CSV..."), export::Format::Csv), (tr("HTML report..."), export::Format::Html), (tr("JSON..."), export::Format::Json)] {
+                                if ui.button(label).clicked() {
                                     self.export(fmt);
                                     ui.close();
                                 }
