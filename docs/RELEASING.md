@@ -54,5 +54,9 @@ manifest carries `PrivacyUrl`, which the repository's policy 1.5.1 asks for beca
 and settings: keep it on `https://github.com/laurentvv/strata/blob/main/PRIVACY.md`, and keep that page true to
 what the program stores. Later versions:
 `wingetcreate update LaurentVolff.Strata --version <new> --urls <new msi url> --submit`.
+Before submitting, check the generated default-locale manifest still carries `ReleaseNotes` (and `ReleaseNotesUrl`):
+`wingetcreate update` can drop the properties the published version carried, and the winget-pkgs validator refuses
+an update that loses one — it happened to 0.2.0, merged without it. The template in `installer/winget` shows the
+properties and the audit test enforces them.
 The program is unsigned: SmartScreen shows "unknown publisher" until it is signed or has built up a reputation;
 the options for signing it are in [SIGNING.md](SIGNING.md).

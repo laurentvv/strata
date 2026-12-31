@@ -16,5 +16,7 @@ Tags:
   - treemap
   - disk-space
   - cleanup
+ReleaseNotes: One-line summary of what the release adds (the winget-pkgs validator refuses an update that drops the property a published version carries).
+ReleaseNotesUrl: https://github.com/laurentvv/strata/releases/tag/v<VERSION>
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
