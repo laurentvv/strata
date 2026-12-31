@@ -185,6 +185,16 @@ fn the_release_artifacts_agree() {
         if m.ends_with(".installer.yaml") && !text.contains(&msi) {
             found.push(format!("{m}: the installer address is not `{msi}`"));
         }
+        // The winget-pkgs validator refuses an update that drops a property the published version
+        // carried: wingetcreate lost the ReleaseNotes of 0.2.0 that way, so the template carries it.
+        if m.ends_with(".locale.en-US.yaml") {
+            if !text.lines().any(|l| l.trim_start().starts_with("ReleaseNotes:")) {
+                found.push(format!("{m}: no `ReleaseNotes`"));
+            }
+            if !text.contains(&format!("ReleaseNotesUrl: https://github.com/{repo_name}/releases/tag/v<VERSION>")) {
+                found.push(format!("{m}: no `ReleaseNotesUrl` at the tag of the version"));
+            }
+        }
         for line in text.lines().filter(|l| l.contains("github.com/")) {
             // What follows the host: the owner alone (the publisher page) or the repository.
             let address = line.split("github.com/").nth(1).unwrap_or("").trim_end();
